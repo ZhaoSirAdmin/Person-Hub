@@ -1,0 +1,16 @@
+# 构建缓存与依赖
+源码/node_modules/
+源码/dist/
+源码/src-tauri/target/
+
+# 测试产物
+源码/_dev/
+
+# 成品（由 scripts/package.mjs 生成）
+输出/
+
+# 杂项
+*.log
+*.tmp
+.DS_Store
+Thumbs.db

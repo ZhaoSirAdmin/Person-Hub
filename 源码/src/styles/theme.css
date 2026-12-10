@@ -1,0 +1,715 @@
+/* ============================================================
+   theme.css —— 全项目唯一允许出现色值的文件（铁律 3 / 8.1）
+   配色：6 套预设，全部定义在本文件；html[data-theme] 切，槽位名与数量不变
+     night 深空蓝紫（默认）/ ink 纯黑 / graphite 石墨灰 / forest 墨林 / sand 暖沙 / ocean 深海青
+   主题块写成 [data-theme='xxx']（不限定 html），设置页的预览卡片可以只在自己身上挂
+   data-theme，色块直接取 var(--bg)，组件里因此一个色值都不用写。
+
+   开工时确认过的界面参数（13.1 A 组）：
+   · 深色（基准套，不换肤）
+   · 主按钮实心 / 次按钮描边，圆角 8px，高 32px（跟密度档走 --ctl-h）
+   · 密度：紧凑表格型（行高跟 --ctl-h）
+   · 无边框自绘标题栏，B 样：描边空心圆窗口按钮
+   · 左栏 + 内容区 + 右侧详情，字号 13px（--fs）
+   · 图标线性（内联 SVG，不引图标库）
+   · 三态用文字提示，不做骨架屏
+   · 关 × = 真退出（不驻留托盘）
+   ============================================================ */
+
+/* ------------------------------------------------------------------
+   基准套（night）：中性偏冷的墨蓝底 + 柔和蓝强调色
+   取色原则：底和面板只差一点点明度，层次靠"面"不靠"线"；
+   边框压到几乎看不见，强调色低饱和，大面积不刺眼。
+   ------------------------------------------------------------------ */
+:root,
+[data-theme='night'] {
+  /* 面：底 → 面板 → 卡片，三级，每级 +6 左右的明度 */
+  --bg: #0f1116;
+  --panel: #15181f;
+  --card: #1b1f27;
+  --card-hi: #232833;
+  --field: #191d25;
+  /* 线：只在必要处出现，比面亮一档就够 */
+  --border: #262b35;
+  --border-hi: #363d4a;
+
+  --text: #eceef3;
+  --text-sub: #a2a9b8;
+  --text-dim: #757c8c;
+
+  /* 强调色：柔和蓝（低饱和，深底上不炸眼） */
+  --accent: #5b8fe8;
+  --info: #5b9df0;
+  --ok: #4fbf82;
+  --warn: #e2a34d;
+  --danger: #e06a61;
+  --pink: #de7b9c;
+  --teal: #4fb6c8;
+  --purple: #8f8ce6;
+
+  --on-accent: #ffffff;
+
+  /* 窗口外壳 */
+  --window-layer: #12151b;
+  --window-border: #20242d;
+  --mask: rgba(8, 10, 14, 0.6);
+
+  /* 圆角照 V1.0：窗口 13 / 卡片 12 / 控件 8 */
+  --radius-window: 13px;
+  --radius-card: 12px;
+  --radius-box: 12px;
+  --radius-ctl: 8px;
+  --radius-mini: 8px;
+  --radius-pill: 9999px;
+
+  /* 字体：优先系统 UI 字体，中文落回苹方/雅黑 */
+  --font: "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, "PingFang SC",
+    "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
+  --font-mono: "Cascadia Mono", "JetBrains Mono", Consolas, monospace;
+
+  /* 阴影：两层，近处一道极浅的边，远处一层散开的雾 */
+  --shadow-card: 0 1px 1px rgba(0, 0, 0, 0.2), 0 6px 18px rgba(0, 0, 0, 0.16);
+  --shadow-pop: 0 1px 2px rgba(0, 0, 0, 0.3), 0 20px 60px rgba(0, 0, 0, 0.5);
+  /* 主按钮的柔和投影（跟强调色同色，透明度很低） */
+  --shadow-accent: 0 4px 14px color-mix(in srgb, var(--accent) 30%, transparent);
+}
+
+
+/* 原版靛蓝：照《人员管理系统》那套深灰蓝 + 紫调强调色搬过来的 */
+[data-theme='star'] {
+  --bg: #0d1117;
+  --panel: #11161d;
+  --card: #161b22;
+  --card-hi: #1c2128;
+  --field: #0d1117;
+  --border: #21262d;
+  --border-hi: #30363d;
+
+  --text: #e6edf3;
+  --text-sub: #9aa7b4;
+  --text-dim: #8b949e;
+
+  --accent: #8b5cf6;
+  --info: #58a6ff;
+  --ok: #3fb950;
+  --warn: #d29922;
+  --danger: #f85149;
+  --pink: #db61a2;
+  --teal: #39c5cf;
+  --purple: #bc8cff;
+
+  --window-layer: #010409;
+  --window-border: #21262d;
+  --mask: rgba(1, 4, 9, 0.72);
+}
+
+/* 密度三档（8.11）：按 screen.availWidth 逻辑像素判 */
+/* 纯黑：苹果风，黑得干净，强调色用系统蓝 */
+[data-theme='ink'] {
+  --bg: #000000;
+  --panel: #0b0b0d;
+  --card: #141416;
+  --card-hi: #1d1d21;
+  --field: #101012;
+  --border: #26262b;
+  --border-hi: #35353c;
+
+  --text: #f5f5f7;
+  --text-sub: #a1a1a6;
+  --text-dim: #6e6e73;
+
+  --accent: #0a84ff;
+  --info: #0a84ff;
+  --ok: #30d158;
+  --warn: #ff9f0a;
+  --danger: #ff453a;
+  --pink: #ff375f;
+  --teal: #40c8e0;
+  --purple: #bf5af2;
+
+  --window-layer: #0a0a0b;
+  --window-border: #1f1f23;
+  --mask: rgba(0, 0, 0, 0.68);
+}
+
+/* 石墨灰：中性不偏色，长时间核对表格不累眼 */
+/* 石墨灰：照 V1.0《人员管理系统》的 graphite 原版色值搬的（默认套）
+   底 #1b1b1e / 面板 #222226 / 卡片 #2a2a2f / 边框 #3e3e45 / 霁蓝 #6f9ff5
+   层次靠"面"拉开，边框看得见 —— 这才是原版的观感 */
+[data-theme='graphite'] {
+  --bg: #1b1b1e;
+  --panel: #222226;
+  --card: #2a2a2f;
+  --card-hi: #34343a;
+  /* 原版的输入框底色就是卡片色，不是更暗的一档 */
+  --field: #2a2a2f;
+  --border: #3e3e45;
+  --border-hi: #4d4d57;
+
+  --text: #f0f0f2;
+  --text-sub: #a8a8b1;
+  --text-dim: #8a8a93;
+
+  --accent: #6f9ff5;
+  --info: #6f9ff5;
+  --ok: #6bc98d;
+  --warn: #e0a86b;
+  --danger: #e2767c;
+  --pink: #d98aa8;
+  --teal: #5bc0cf;
+  --purple: #ac8ce4;
+
+  --window-layer: #1b1b1e;
+  --window-border: #3e3e45;
+  --mask: rgba(0, 0, 0, 0.6);
+}
+
+/* 墨林：低饱和绿 */
+[data-theme='forest'] {
+  --bg: #0a0f0d;
+  --panel: #111917;
+  --card: #17211e;
+  --card-hi: #1f2b27;
+  --field: #131c19;
+  --border: #26332e;
+  --border-hi: #34463f;
+
+  --text: #eef3f0;
+  --text-sub: #9fb0a8;
+  --text-dim: #6c7f76;
+
+  --accent: #2fa07a;
+  --info: #4a9fd8;
+  --ok: #3ecf74;
+  --warn: #e3a63f;
+  --danger: #e5615a;
+  --pink: #e06f96;
+  --teal: #3fc0b4;
+  --purple: #a184e0;
+
+  --window-layer: #0d1311;
+  --window-border: #22302b;
+  --mask: rgba(4, 8, 6, 0.64);
+}
+
+/* 暖沙：偏暖的深灰棕，夜里看着不刺眼 */
+[data-theme='sand'] {
+  --bg: #14110e;
+  --panel: #1b1714;
+  --card: #221d19;
+  --card-hi: #2c2621;
+  --field: #1e1916;
+  --border: #332c26;
+  --border-hi: #453b33;
+
+  --text: #f4efea;
+  --text-sub: #b3a89e;
+  --text-dim: #7e736a;
+
+  --accent: #d08c46;
+  --info: #5b9dd9;
+  --ok: #58b47a;
+  --warn: #e6a03c;
+  --danger: #e05a4f;
+  --pink: #dd7593;
+  --teal: #4fb8b2;
+  --purple: #b184d6;
+
+  --window-layer: #171310;
+  --window-border: #2c2621;
+  --mask: rgba(10, 8, 6, 0.64);
+}
+
+/* 深海青：冷色蓝青调 */
+[data-theme='ocean'] {
+  --bg: #071014;
+  --panel: #0c1a1f;
+  --card: #11242a;
+  --card-hi: #173039;
+  --field: #0e1f25;
+  --border: #1f3941;
+  --border-hi: #2c4e58;
+
+  --text: #eaf3f5;
+  --text-sub: #9bb2b9;
+  --text-dim: #6b8790;
+
+  --accent: #22a7c9;
+  --info: #3aa0e0;
+  --ok: #2fbf8f;
+  --warn: #f0a53a;
+  --danger: #f2554a;
+  --pink: #ef7396;
+  --teal: #35c2cf;
+  --purple: #9a86e6;
+
+  --window-layer: #08161b;
+  --window-border: #1a3238;
+  --mask: rgba(3, 10, 13, 0.66);
+}
+
+html[data-density='compact'] {
+  --fs: 12px;
+  --fs-sm: 11px;
+  --fs-lg: 14px;
+  --fs-xl: 18px;
+  --lh: 1.55;
+  --ctl-h: 30px;
+  --side-w: 188px;
+  --pad: 14px;
+  --titlebar-h: 34px;
+  --wc-size: 24px;
+  --detail-w: 340px;
+}
+html[data-density='normal'] {
+  --fs: 13px;
+  --fs-sm: 12px;
+  --fs-lg: 15px;
+  --fs-xl: 20px;
+  --lh: 1.6;
+  --ctl-h: 34px;
+  --side-w: 210px;
+  --pad: 18px;
+  --titlebar-h: 38px;
+  --wc-size: 26px;
+  --detail-w: 390px;
+}
+html[data-density='wide'] {
+  --fs: 14px;
+  --fs-sm: 12px;
+  --fs-lg: 16px;
+  --fs-xl: 22px;
+  --lh: 1.65;
+  --ctl-h: 38px;
+  --side-w: 230px;
+  --pad: 22px;
+  --titlebar-h: 40px;
+  --wc-size: 28px;
+  --detail-w: 430px;
+}
+
+/* ------------------------------------------------------------ */
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#app {
+  height: 100%;
+  margin: 0;
+  overflow: hidden;
+  background: transparent;
+}
+
+body {
+  font-family: var(--font);
+  font-size: var(--fs);
+  line-height: var(--lh);
+  color: var(--text);
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+  letter-spacing: 0.01em;
+  user-select: none;
+  cursor: default;
+}
+
+h1,
+h2,
+h3,
+h4,
+p {
+  margin: 0;
+}
+
+button {
+  font-family: inherit;
+  font-size: inherit;
+  color: inherit;
+}
+
+a {
+  color: var(--info);
+  text-decoration: none;
+}
+
+::selection {
+  background: color-mix(in srgb, var(--accent) 45%, transparent);
+}
+
+/* 只在浏览器预览时用：给 html 铺底色，截图才不会露出白边 */
+html.dev-preview {
+  background: var(--bg);
+}
+
+/* 滚动条必须改，不然一眼就是"网页"（8.5） */
+::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: color-mix(in srgb, var(--text-dim) 42%, transparent);
+  border-radius: var(--radius-pill);
+  border: 3px solid transparent;
+  background-clip: padding-box;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: color-mix(in srgb, var(--text-dim) 70%, transparent);
+  background-clip: padding-box;
+}
+::-webkit-scrollbar-corner {
+  background: transparent;
+}
+
+/* ============================ 通用控件 ============================ */
+
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: var(--ctl-h);
+  padding: 0 14px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--card);
+  color: var(--text);
+  font-size: var(--fs);
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 0.16s, border-color 0.16s, color 0.16s, opacity 0.16s,
+    box-shadow 0.16s;
+}
+.btn:hover {
+  background: var(--card-hi);
+  color: var(--text);
+  border-color: color-mix(in srgb, var(--accent) 60%, var(--border));
+}
+.btn:active {
+  transform: translateY(0.5px);
+}
+/* 禁用态只压一档：0.6 还能看出这是蓝的/绿的，0.45 会糊成一团灰 */
+.btn:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+  transform: none;
+}
+
+/* 主按钮：照原版的蓝色渐变实心，白字，一眼看得出「这个能点」 */
+.btn-primary {
+  background: linear-gradient(
+    135deg,
+    var(--accent),
+    color-mix(in srgb, var(--accent) 82%, #000)
+  );
+  border-color: color-mix(in srgb, var(--accent) 62%, #000);
+  color: var(--on-accent, #fff);
+  font-weight: 600;
+}
+.btn-primary:hover {
+  background: linear-gradient(
+    135deg,
+    color-mix(in srgb, var(--accent) 88%, #fff),
+    color-mix(in srgb, var(--accent) 72%, #000)
+  );
+  border-color: color-mix(in srgb, var(--accent) 70%, #000);
+  color: var(--on-accent, #fff);
+}
+.btn-primary:active {
+  background: linear-gradient(
+    135deg,
+    color-mix(in srgb, var(--accent) 90%, #000),
+    color-mix(in srgb, var(--accent) 70%, #000)
+  );
+}
+
+/* 绿色实心：照 V1.0 的「生成记录」，比主按钮更重，收尾动作用它 */
+.btn-ok {
+  background: linear-gradient(135deg, var(--ok), color-mix(in srgb, var(--ok) 82%, #000));
+  border-color: color-mix(in srgb, var(--ok) 58%, #000);
+  color: #fff;
+  font-weight: 600;
+}
+.btn-ok:hover {
+  background: linear-gradient(
+    135deg,
+    color-mix(in srgb, var(--ok) 86%, #fff),
+    color-mix(in srgb, var(--ok) 74%, #000)
+  );
+  border-color: color-mix(in srgb, var(--ok) 66%, #000);
+  color: #fff;
+}
+.btn-ok:active {
+  background: linear-gradient(
+    135deg,
+    color-mix(in srgb, var(--ok) 92%, #000),
+    color-mix(in srgb, var(--ok) 72%, #000)
+  );
+  color: #fff;
+}
+
+/* 次一级的动作：蓝字蓝边淡蓝底，比纯灰按钮有区分，又不抢主按钮 */
+.btn-accent {
+  background: color-mix(in srgb, var(--accent) 20%, var(--card));
+  border-color: color-mix(in srgb, var(--accent) 52%, var(--border));
+  color: color-mix(in srgb, var(--accent) 88%, var(--text));
+}
+.btn-accent:hover {
+  background: color-mix(in srgb, var(--accent) 30%, var(--card));
+  border-color: var(--accent);
+  color: var(--text);
+}
+.btn-accent svg {
+  color: var(--accent);
+}
+
+.btn-danger {
+  color: var(--danger);
+  border-color: color-mix(in srgb, var(--danger) 45%, var(--border));
+}
+.btn-danger:hover {
+  background: color-mix(in srgb, var(--danger) 16%, transparent);
+  border-color: var(--danger);
+  color: var(--danger);
+}
+.btn-danger-solid {
+  background: var(--danger);
+  border-color: var(--danger);
+  color: #fff;
+}
+.btn-danger-solid:hover {
+  background: color-mix(in srgb, var(--danger) 86%, #fff);
+  border-color: color-mix(in srgb, var(--danger) 86%, #fff);
+  color: #fff;
+}
+
+.btn-sm {
+  height: calc(var(--ctl-h) - 6px);
+  padding: 0 9px;
+  font-size: var(--fs-sm);
+}
+
+.btn-ghost {
+  border-color: transparent;
+  background: transparent;
+  color: var(--text-sub);
+}
+.btn-ghost:hover {
+  border-color: transparent;
+  background: var(--card-hi);
+}
+
+.icon-btn {
+  display: grid;
+  place-items: center;
+  width: calc(var(--ctl-h) - 4px);
+  height: calc(var(--ctl-h) - 4px);
+  border: 1px solid transparent;
+  border-radius: var(--radius-ctl);
+  background: transparent;
+  color: var(--text-dim);
+  cursor: pointer;
+  transition: background 0.14s, color 0.14s, border-color 0.14s;
+}
+.icon-btn:hover {
+  background: var(--card-hi);
+  color: var(--text);
+  border-color: var(--border);
+}
+.icon-btn.is-danger:hover {
+  color: var(--danger);
+  border-color: color-mix(in srgb, var(--danger) 50%, var(--border));
+  background: color-mix(in srgb, var(--danger) 14%, transparent);
+}
+
+.input {
+  height: var(--ctl-h);
+  width: 100%;
+  padding: 0 10px;
+  border-radius: var(--radius-ctl);
+  border: 1px solid var(--border);
+  background: var(--field);
+  color: var(--text);
+  font-family: inherit;
+  font-size: var(--fs);
+  outline: none;
+  user-select: text;
+  transition: border-color 0.14s, background 0.14s;
+}
+.input::placeholder {
+  color: var(--text-dim);
+}
+.input:focus {
+  border-color: color-mix(in srgb, var(--accent) 70%, var(--border));
+  background: color-mix(in srgb, var(--field) 80%, var(--card));
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 18%, transparent);
+}
+.input[readonly] {
+  cursor: default;
+}
+.input.is-bad {
+  border-color: var(--danger);
+}
+
+/* ------------------------------------------------------------
+   勾选框：统一成自己的样子
+   原生 checkbox 在 Windows 上永远是白底方块，跟深色主题打架；
+   accent-color 只管「打勾之后」，没打勾的壳还是白的，所以整只重画。
+   ------------------------------------------------------------ */
+input[type='checkbox'] {
+  appearance: none;
+  -webkit-appearance: none;
+  width: 15px;
+  height: 15px;
+  flex: none;
+  margin: 0;
+  border: 1px solid color-mix(in srgb, var(--text-dim) 45%, var(--border));
+  border-radius: 4px;
+  background: var(--field);
+  display: inline-grid;
+  place-content: center;
+  cursor: pointer;
+  transition: background 0.14s, border-color 0.14s, box-shadow 0.14s;
+}
+input[type='checkbox']:hover {
+  border-color: color-mix(in srgb, var(--accent) 65%, var(--border));
+}
+input[type='checkbox']:checked {
+  background: var(--accent);
+  border-color: var(--accent);
+}
+input[type='checkbox']:checked::after {
+  content: '';
+  width: 8px;
+  height: 4px;
+  border-left: 2px solid var(--on-accent, #fff);
+  border-bottom: 2px solid var(--on-accent, #fff);
+  transform: rotate(-45deg) translate(0.5px, -1px);
+}
+input[type='checkbox']:indeterminate {
+  background: var(--accent);
+  border-color: var(--accent);
+}
+input[type='checkbox']:indeterminate::after {
+  content: '';
+  width: 7px;
+  height: 2px;
+  background: var(--on-accent, #fff);
+  border-radius: 1px;
+}
+input[type='checkbox']:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+input[type='checkbox']:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 28%, transparent);
+}
+
+.field-label {
+  display: block;
+  margin-bottom: 6px;
+  font-size: var(--fs-sm);
+  color: var(--text-sub);
+}
+
+.hint {
+  font-size: var(--fs-sm);
+  color: var(--text-dim);
+}
+.hint.is-bad {
+  color: var(--danger);
+}
+.hint.is-warn {
+  color: var(--warn);
+}
+
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--border);
+  background: var(--field);
+  color: var(--text-sub);
+  font-size: var(--fs-sm);
+  white-space: nowrap;
+}
+.chip.is-ok {
+  color: var(--ok);
+  border-color: color-mix(in srgb, var(--ok) 40%, var(--border));
+  background: color-mix(in srgb, var(--ok) 12%, transparent);
+}
+.chip.is-warn {
+  color: var(--warn);
+  border-color: color-mix(in srgb, var(--warn) 40%, var(--border));
+  background: color-mix(in srgb, var(--warn) 12%, transparent);
+}
+.chip.is-bad {
+  color: var(--danger);
+  border-color: color-mix(in srgb, var(--danger) 40%, var(--border));
+  background: color-mix(in srgb, var(--danger) 12%, transparent);
+}
+.chip.is-info {
+  color: var(--info);
+  border-color: color-mix(in srgb, var(--info) 40%, var(--border));
+  background: color-mix(in srgb, var(--info) 12%, transparent);
+}
+
+.ellipsis {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.card {
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-card);
+  box-shadow: var(--shadow-card);
+}
+
+.divider {
+  height: 1px;
+  background: var(--border);
+  border: 0;
+  margin: 0;
+}
+
+.mono {
+  font-family: var(--font-mono);
+  letter-spacing: 0.2px;
+}
+
+.scroll-y {
+  overflow-y: auto;
+  overflow-x: hidden;
+}
+
+/* 弹层动画 */
+.fade-enter-active,
+.fade-leave-active {
+  transition: opacity 0.16s ease;
+}
+.fade-enter-from,
+.fade-leave-to {
+  opacity: 0;
+}
+
+/* 系统关了动画就都别动：截图/验收时也不会截到半截动画 */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-delay: 0ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}
