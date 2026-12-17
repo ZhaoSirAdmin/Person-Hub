@@ -13,7 +13,9 @@ export const dlgCurrent = () => call<DialogPayload | null>('dlg_current')
 /** 对话框页面：收工，把结果丢回主窗 */
 export const dlgDone = (result: string) => call<void>('dlg_done', { result })
 
-export const settingsOpen = () => call<void>('settings_open')
+/** 打开设置窗口；group 传了就直接翻到那一组（如 'files' = 文件与数据） */
+export const settingsOpen = (group?: string) =>
+  call<void>('settings_open', { group: group ?? null })
 export const settingsHide = () => call<void>('settings_hide')
 
 /** 录入小窗现在开着没有 */

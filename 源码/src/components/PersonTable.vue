@@ -1,13 +1,20 @@
 <script setup lang="ts">
+import { computed } from 'vue'
 import Icon from './Icon.vue'
 import type { Person } from '../types'
 import { formatDate, maskIdCard } from '../lib/format'
+import { copyText } from '../lib/clipboard'
+import { listMinWidth, type ListColumnDef } from '../lib/listColumns'
 
-defineProps<{
+const props = defineProps<{
   persons: Person[]
   selectedDir: string
   maskId: boolean
   sortKey: 'name' | 'certs' | 'updated'
+  /** 当前要画的列（已按设置排好序、去掉隐藏的）；表头和每行都按它生成 */
+  columns: ListColumnDef[]
+  /** 只读（局域网共享页）：编辑 / 删除按钮不显示 */
+  readonly?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -17,6 +24,10 @@ const emit = defineEmits<{
   sort: ['name' | 'certs' | 'updated']
   copied: [boolean, string]
 }>()
+
+/** 列宽拼成 grid-template-columns；最小值算整表最小宽度，窗口窄了横向滚不压扁 */
+const gridTpl = computed(() => props.columns.map((c) => c.track).join(' '))
+const minW = computed(() => listMinWidth(props.columns))
 
 /** 复制这一行：姓名 + 身份证号 + 证件清单，制表符分隔，粘到 Excel 就是三列 */
 async function copyRow(p: Person) {
@@ -28,22 +39,15 @@ async function copyRow(p: Person) {
 <template>
   <div class="table">
     <div class="scroller">
-      <div class="inner">
-        <div class="thead">
-          <button class="th c-name" @click="emit('sort', 'name')">
-            姓名
-            <Icon v-if="sortKey === 'name'" name="chevron" :size="11" class="caret" />
-          </button>
-          <button class="th c-cert" @click="emit('sort', 'certs')">
-            证件
-            <Icon v-if="sortKey === 'certs'" name="chevron" :size="11" class="caret" />
-          </button>
-          <div class="th c-id">身份证号</div>
-          <button class="th c-date" @click="emit('sort', 'updated')">
-            更新
-            <Icon v-if="sortKey === 'updated'" name="chevron" :size="11" class="caret" />
-          </button>
-          <div class="th c-act">操作</div>
+      <div class="inner" :style="{ minWidth: minW + 'px' }">
+        <div class="thead" :style="{ gridTemplateColumns: gridTpl }">
+          <template v-for="c in columns" :key="c.id">
+            <button v-if="c.sort" class="th" :title="c.hint" @click="emit('sort', c.sort)">
+              {{ c.label }}
+              <Icon v-if="sortKey === c.sort" name="chevron" :size="11" class="caret" />
+            </button>
+            <div v-else class="th" :title="c.hint">{{ c.label }}</div>
+          </template>
         </div>
 
         <div
@@ -51,46 +55,77 @@ async function copyRow(p: Person) {
           :key="p.dirName"
           class="trow"
           :class="{ sel: p.dirName === selectedDir }"
+          :style="{ gridTemplateColumns: gridTpl }"
           @click="emit('select', p.dirName)"
         >
-          <div class="c-name">
-            <span class="nm ellipsis" :title="p.name">{{ p.name || '（缺姓名）' }}</span>
-            <span v-if="p.issues.length" class="chip is-bad" :title="p.issues.join('\n')">
-              <Icon name="alert" :size="10" />{{ p.issues.length }}
-            </span>
-            <span
-              v-else-if="p.missing.length"
-              class="chip is-warn"
-              :title="`缺：${p.missing.join('、')}`"
-            >
-              缺{{ p.missing.length }}
-            </span>
-          </div>
-          <div class="c-cert">
-            <span class="count">{{ p.certs.length }}</span>
-            <span class="types ellipsis" :title="p.types.join('、')">
-              {{ p.types.length ? p.types.join('、') : '还没有证件' }}
-            </span>
-            <button
-              class="copy-btn"
-              title="复制这一行（姓名、身份证号、证件）"
-              @click.stop="copyRow(p)"
-            >
-              <Icon name="copy" :size="12" />
-            </button>
-          </div>
-          <div class="c-id mono ellipsis" :title="p.idCard">
-            {{ maskId ? maskIdCard(p.idCard) : p.idCard || '—' }}
-          </div>
-          <div class="c-date">{{ formatDate(p.updated) }}</div>
-          <div class="c-act">
-            <button class="icon-btn" title="编辑人员" @click.stop="emit('edit', p)">
-              <Icon name="pencil" :size="14" />
-            </button>
-            <button class="icon-btn is-danger" title="删除人员" @click.stop="emit('remove', p)">
-              <Icon name="trash" :size="14" />
-            </button>
-          </div>
+          <template v-for="c in columns" :key="c.id">
+            <!-- 姓名：异常 / 缺件标记挂在这里 -->
+            <div v-if="c.id === 'name'" class="cell c-name">
+              <span class="nm ellipsis" :title="p.name">{{ p.name || '（缺姓名）' }}</span>
+              <span v-if="p.issues.length" class="chip is-bad" :title="p.issues.join('\n')">
+                <Icon name="alert" :size="10" />{{ p.issues.length }}
+              </span>
+              <span
+                v-else-if="p.missing.length"
+                class="chip is-warn"
+                :title="`缺：${p.missing.join('、')}`"
+              >
+                缺{{ p.missing.length }}
+              </span>
+            </div>
+
+            <!-- 证件：数量 + 清单合在一格，带行内复制 -->
+            <div v-else-if="c.id === 'certs'" class="cell c-certs">
+              <span class="count">{{ p.certs.length }}</span>
+              <span class="types ellipsis" :title="p.types.join('、')">
+                {{ p.types.length ? p.types.join('、') : '还没有证件' }}
+              </span>
+              <button
+                class="copy-btn"
+                title="复制这一行（姓名、身份证号、证件）"
+                @click.stop="copyRow(p)"
+              >
+                <Icon name="copy" :size="12" />
+              </button>
+            </div>
+
+            <!-- 证件数量：只显示张数 -->
+            <div v-else-if="c.id === 'certCount'" class="cell c-count">
+              <span class="count">{{ p.certs.length }}</span>
+            </div>
+
+            <!-- 证件清单：只显示类型名 -->
+            <div v-else-if="c.id === 'certTypes'" class="cell c-types">
+              <span class="types ellipsis" :title="p.types.join('、')">
+                {{ p.types.length ? p.types.join('、') : '还没有证件' }}
+              </span>
+            </div>
+
+            <!-- 身份证号 -->
+            <div v-else-if="c.id === 'idCard'" class="cell c-id mono ellipsis" :title="p.idCard">
+              {{ maskId ? maskIdCard(p.idCard) : p.idCard || '—' }}
+            </div>
+
+            <!-- 文件夹名 -->
+            <div v-else-if="c.id === 'dirName'" class="cell c-dir mono ellipsis" :title="p.dirName">
+              {{ p.dirName }}
+            </div>
+
+            <!-- 更新日期 -->
+            <div v-else-if="c.id === 'updated'" class="cell c-date">{{ formatDate(p.updated) }}</div>
+
+            <!-- 操作 -->
+            <div v-else-if="c.id === 'actions'" class="cell c-act">
+              <template v-if="!readonly">
+                <button class="icon-btn" title="编辑人员" @click.stop="emit('edit', p)">
+                  <Icon name="pencil" :size="14" />
+                </button>
+                <button class="icon-btn is-danger" title="删除人员" @click.stop="emit('remove', p)">
+                  <Icon name="trash" :size="14" />
+                </button>
+              </template>
+            </div>
+          </template>
         </div>
       </div>
     </div>
@@ -112,14 +147,12 @@ async function copyRow(p: Person) {
   height: 100%;
   overflow: auto;
 }
-.inner {
-  min-width: 720px;
-}
 
+/* 列模板由 :style 注入（grid-template-columns）；列间距和左右留白在这里定，
+   listColumns.ts 里算最小宽度用的也是这两个数 */
 .thead,
 .trow {
   display: grid;
-  grid-template-columns: minmax(120px, 0.9fr) minmax(160px, 1.7fr) 168px 84px 72px;
   align-items: center;
   gap: 10px;
   padding: 0 10px;
@@ -138,6 +171,7 @@ async function copyRow(p: Person) {
   display: flex;
   align-items: center;
   gap: 3px;
+  min-width: 0;
   border: 0;
   background: none;
   padding: 0;
@@ -148,6 +182,9 @@ async function copyRow(p: Person) {
   text-align: left;
   cursor: pointer;
   white-space: nowrap;
+}
+div.th {
+  cursor: default;
 }
 .th:hover {
   color: var(--text-sub);
@@ -171,11 +208,13 @@ async function copyRow(p: Person) {
   box-shadow: inset 2px 0 0 var(--accent);
 }
 
+.cell {
+  min-width: 0;
+}
 .c-name {
   display: flex;
   align-items: center;
   gap: 6px;
-  min-width: 0;
 }
 .nm {
   font-weight: 500;
@@ -185,11 +224,22 @@ async function copyRow(p: Person) {
   color: var(--text-sub);
   font-size: var(--fs-sm);
 }
-.c-cert {
+.c-dir {
+  color: var(--text-dim);
+  font-size: var(--fs-sm);
+}
+.c-certs {
   display: flex;
   align-items: center;
   gap: 6px;
-  min-width: 0;
+}
+.c-count {
+  display: flex;
+  justify-content: center;
+}
+.c-types {
+  display: flex;
+  align-items: center;
 }
 /* 行内复制：平时很淡，悬停这一行才明显，不抢视线 */
 .copy-btn {

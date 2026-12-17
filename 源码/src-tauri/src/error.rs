@@ -55,6 +55,8 @@ where
                 .or_else(|| p.downcast_ref::<String>().cloned())
                 .unwrap_or_else(|| "未知 panic".into());
             eprintln!("[panic] {msg}");
+            // GUI 程序的 stderr 用户看不见：同步落一份到诊断日志，排查时才有据可查
+            crate::log::diag(&format!("命令 panic：{msg}"));
             Err(AppError::Other(format!("内部错误：{msg}")))
         }
         Err(e) => Err(AppError::Other(format!("后台任务失败：{e}"))),

@@ -5,7 +5,7 @@ import CertCard from './CertCard.vue'
 import type { Cert, Person } from '../types'
 import { formatDateTime, idCardAge, idCardBirthday, idCardGender, maskIdCard } from '../lib/format'
 
-const props = defineProps<{ person: Person; maskId: boolean }>()
+const props = defineProps<{ person: Person; maskId: boolean; readonly?: boolean }>()
 const emit = defineEmits<{
   close: []
   edit: [Person]
@@ -72,7 +72,7 @@ const initial = computed(() => (props.person.name || '?').slice(0, 1))
 
       <div class="certs-head">
         <span class="h">证件 <i>{{ person.certs.length }}</i></span>
-        <button class="btn btn-sm" @click="emit('addCert', person)">
+        <button v-if="!readonly" class="btn btn-sm" @click="emit('addCert', person)">
           <Icon name="plus" :size="13" />添加证件
         </button>
       </div>
@@ -82,6 +82,7 @@ const initial = computed(() => (props.person.name || '?').slice(0, 1))
           v-for="c in person.certs"
           :key="c.fileName"
           :cert="c"
+          :readonly="readonly"
           @preview="emit('preview', $event)"
           @rename="emit('renameCert', $event)"
           @replace="emit('replaceCert', $event)"
@@ -91,7 +92,9 @@ const initial = computed(() => (props.person.name || '?').slice(0, 1))
       <div v-else class="none">
         <Icon name="image" :size="20" />
         <p>这个人员还没有证件</p>
-        <button class="btn btn-sm btn-primary" @click="emit('addCert', person)">添加第一个证件</button>
+        <button v-if="!readonly" class="btn btn-sm btn-primary" @click="emit('addCert', person)">
+          添加第一个证件
+        </button>
       </div>
 
       <div class="folder">
@@ -104,7 +107,8 @@ const initial = computed(() => (props.person.name || '?').slice(0, 1))
       </div>
     </div>
 
-    <footer>
+    <footer v-if="readonly" class="ro-foot">只读查看 · 需要修改请到电脑上的程序里操作</footer>
+    <footer v-else>
       <button class="btn btn-sm" @click="emit('openFolder', person)">
         <Icon name="folder" :size="13" />打开文件夹
       </button>
@@ -320,5 +324,10 @@ footer {
 }
 .grow {
   flex: 1;
+}
+.ro-foot {
+  justify-content: center;
+  font-size: var(--fs-sm);
+  color: var(--text-dim);
 }
 </style>

@@ -1,7 +1,36 @@
 use crate::error::{AppError, AppResult};
 use crate::person::person_dir;
-use crate::util::{ext_of, is_image, same_file, validate_cert_type};
+use crate::util::{check_segment, ext_of, is_image, same_file, validate_cert_type};
 use std::path::Path;
+
+/// 同一个人下同类型证件只能有一张，扩展名不同也算重复。
+/// exclude 用于改名 / 换图时排除正在处理的旧文件。
+fn same_type_file(
+    dir: &Path,
+    dir_name: &str,
+    cert_type: &str,
+    exclude: Option<&Path>,
+) -> AppResult<Option<String>> {
+    let want_stem = format!("{dir_name}-{cert_type}");
+    for f in std::fs::read_dir(dir)?.filter_map(|e| e.ok()) {
+        let path = f.path();
+        if !path.is_file() || exclude.is_some_and(|old| same_file(old, &path)) {
+            continue;
+        }
+        let name = f.file_name().to_string_lossy().to_string();
+        if name.starts_with('.') {
+            continue;
+        }
+        let same_stem = Path::new(&name)
+            .file_stem()
+            .map(|s| s.to_string_lossy() == want_stem)
+            .unwrap_or(false);
+        if same_stem {
+            return Ok(Some(name));
+        }
+    }
+    Ok(None)
+}
 
 pub fn add(
     root: &Path,
@@ -23,6 +52,11 @@ pub fn add(
     }
     let file_name = format!("{}-{}.{}", dir_name, t, ext);
     let dest = dir.join(&file_name);
+    if let Some(existing) = same_type_file(&dir, dir_name, &t, None)? {
+        return Err(AppError::BadData(format!(
+            "「{t}」这个类型已经有了（{existing}），请先删除或改名"
+        )));
+    }
     if dest.exists() {
         return Err(AppError::BadData(format!(
             "「{t}」这个类型已经有了，请先删除或改名"
@@ -39,6 +73,7 @@ pub fn rename(
     new_type: &str,
 ) -> AppResult<String> {
     let dir = person_dir(root, dir_name)?;
+    check_segment(file_name, "证件文件名")?;
     let t = validate_cert_type(new_type)?;
     let src = dir.join(file_name);
     if !src.is_file() {
@@ -57,6 +92,13 @@ pub fn rename(
     if dest.exists() && !same_file(&src, &dest) {
         return Err(AppError::BadData(format!("「{new_name}」已经存在了")));
     }
+    // 同类型的另一种扩展名也算重复（身份证.jpg 在的时候不许再出个身份证.png），
+    // 否则一个人会同时挂两张同类型证件，列表和汇编都按类型取，只会取到其中一张
+    if let Some(existing) = same_type_file(&dir, dir_name, &t, Some(&src))? {
+        return Err(AppError::BadData(format!(
+            "「{t}」这个类型已经有了（{existing}），先删掉那张或换个类型"
+        )));
+    }
     std::fs::rename(&src, &dest)?;
     Ok(new_name)
 }
@@ -71,6 +113,7 @@ pub fn replace(
     src_path: &str,
 ) -> AppResult<String> {
     let dir = person_dir(root, dir_name)?;
+    check_segment(file_name, "证件文件名")?;
     let old = dir.join(file_name);
     if !old.is_file() {
         return Err(AppError::NotFound(format!("证件不存在：{file_name}")));
@@ -100,6 +143,11 @@ pub fn replace(
             "同类型已经有「{new_name}」了，先删掉它再换图"
         )));
     }
+    if let Some(existing) = same_type_file(&dir, dir_name, &cert_type, Some(&old))? {
+        return Err(AppError::BadData(format!(
+            "「{cert_type}」这个类型已经有另一张图（{existing}），先删掉它再换图"
+        )));
+    }
 
     let tmp = dir.join(format!(".{}.tmp", new_name));
     if let Err(e) = std::fs::copy(src, &tmp) {
@@ -121,6 +169,7 @@ pub fn replace(
 
 pub fn delete(root: &Path, dir_name: &str, file_name: &str) -> AppResult<()> {
     let dir = person_dir(root, dir_name)?;
+    check_segment(file_name, "证件文件名")?;
     let p = dir.join(file_name);
     if !p.is_file() {
         return Err(AppError::NotFound(format!("证件不存在：{file_name}")));

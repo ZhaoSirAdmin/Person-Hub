@@ -7,14 +7,24 @@ edition = "2021"
 rust-version = "1.77.2"
 
 [lib]
-name = "zhengjian_guanjia_lib"
-crate-type = ["staticlib", "cdylib", "rlib"]
+name = "zhengjian_guanjia_lib"# 只留 rlib：本程序只出 Windows 桌面版，bin 链 rlib 就够（staticlib / cdylib
+# 是 Tauri 手机端模板的写法，桌面用不上）。留着它们每次编译会在 build/ 下
+# 多吐 90MB 的 .o 和 277MB 的 .lib，杀软扫描会把文件锁住，编译在清理阶段
+# 报 "failed to remove ...rcgu.o: os error 32" 直接失败。
+crate-type = ["rlib"]
+
+[features]
+# 发布版必须带这个（pnpm tauri build 会自动加）：开了它才把 dist 嵌进 exe。
+# 不带就是「开发模式」，运行时去找 tauri.conf.json 里的 devUrl
+# （http://localhost:1420）—— 没起前端服务就是白屏、窗口不出来。
+# 所以手工编译要用：cargo build --release --features custom-protocol
+custom-protocol = ["tauri/custom-protocol"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-tauri = { version = "2", features = [] }
+tauri = { version = "2", features = ["tray-icon"] }
 tauri-plugin-dialog = "2"
 tauri-plugin-opener = "2"
 tauri-plugin-single-instance = "2"
@@ -26,6 +36,10 @@ trash = "5"
 chrono = "0.4"
 calamine = "0.40"
 base64 = "0.22"
+# 工具模块：大纲读取（docx 纯 XML 解析 + PDF 书签树）、换行替换的序号正则
+regex = "1"
+quick-xml = "0.42"
+lopdf = "0.45"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "bmp", "webp"] }
 zip = "9"
 # 局域网共享：内嵌 HTTP 服务（照原《人员管理系统》的 share 模块）
@@ -40,6 +54,8 @@ windows = { version = "0.62", features = [
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_WindowsAndMessaging",
     "Win32_System_Threading",
+    # 开机自启：直接写 HKCU\Software\Microsoft\Windows\CurrentVersion\Run
+    "Win32_System_Registry",
     # COM：生成后用 WPS/Word 套标题样式（照原版 com.rs）
     "Win32_System_Com",
     "Win32_System_Variant",
@@ -47,8 +63,12 @@ windows = { version = "0.62", features = [
 ] }
 
 [profile.release]
-codegen-units = 1
-lto = true
+# 原来是 codegen-units = 1 + lto = true：单块 fat LTO 会吐出 90MB 的 .rcgu.o
+# 和 277MB 的 .lib，360 的实时防护扫这两个文件时会把句柄占住，编译在
+# 「remove ... .rcgu.o / 清理临时目录」这一步直接失败（os error 32）。
+# 改成 16 个 codegen unit + thin LTO：产物小得多、编译快一半，优化效果基本持平。
+codegen-units = 16
+lto = "thin"
 opt-level = "s"
 strip = true
 panic = "unwind"

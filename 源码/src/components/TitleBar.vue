@@ -1,12 +1,25 @@
 <script setup lang="ts">
-import { onMounted, onUnmounted } from 'vue'
+import { onMounted, onUnmounted, ref } from 'vue'
 import Icon from './Icon.vue'
 import { safeWin } from '../lib/win'
 
 const props = defineProps<{ title: string; subtitle?: string; maximized?: boolean }>()
-const emit = defineEmits<{ close: [] }>()
+const emit = defineEmits<{ close: []; minimize: [] }>()
 
 const win = safeWin()
+
+/** 置顶（照 V1.0 标题栏那颗图钉）：开着就一直压在别的窗口上面 */
+const pinned = ref(false)
+async function togglePin() {
+  if (!win) return
+  const next = !pinned.value
+  try {
+    await win.setAlwaysOnTop(next)
+    pinned.value = next
+  } catch {
+    /* 权限或平台不支持时静默，按钮保持原样 */
+  }
+}
 
 // 拖动：按下不动就不算拖（这样双击还能最大化）；移动超过 4px 才真正开始拖窗口
 let armed = false
@@ -44,6 +57,8 @@ function dblclick() {
 }
 
 function minimize() {
+  // 先通知主界面：最小化等于「收起来」，列表的搜索与筛选要清掉
+  emit('minimize')
   void win?.minimize()
 }
 function maximize() {
@@ -75,6 +90,15 @@ onUnmounted(() => {
       {{ subtitle || '未选择名单目录' }}
     </div>
     <div class="btns">
+      <button
+        class="wc"
+        :class="{ on: pinned }"
+        :title="pinned ? '取消置顶' : '置顶'"
+        aria-label="置顶"
+        @click="togglePin"
+      >
+        <Icon name="pin" :size="12" />
+      </button>
       <button class="wc" title="最小化" aria-label="最小化" @click="minimize">
         <svg viewBox="0 0 12 12"><line x1="2.5" y1="6" x2="9.5" y2="6" /></svg>
       </button>
@@ -167,6 +191,14 @@ onUnmounted(() => {
 }
 .wc:hover svg {
   stroke: var(--text);
+}
+/* 置顶开着：图钉亮成强调色，一眼看得出来现在压着别的窗口 */
+.wc.on {
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--border));
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+}
+.wc.on svg {
+  stroke: var(--accent);
 }
 .wc-close:hover {
   background: var(--danger);

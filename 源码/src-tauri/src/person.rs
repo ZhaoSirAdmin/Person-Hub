@@ -1,12 +1,10 @@
 use crate::error::{AppError, AppResult};
 use crate::model::PersonChange;
-use crate::util::{bad_fs_char, join_person, same_file, validate_person};
+use crate::util::{check_segment, join_person, same_file, validate_person};
 use std::path::{Path, PathBuf};
 
 pub fn person_dir(root: &Path, dir_name: &str) -> AppResult<PathBuf> {
-    if bad_fs_char(dir_name).is_some() || dir_name.contains("..") {
-        return Err(AppError::BadData("目录名包含非法字符".into()));
-    }
+    check_segment(dir_name, "人员文件夹名")?;
     let p = root.join(dir_name);
     if !p.is_dir() {
         return Err(AppError::NotFound(format!("人员文件夹不存在：{dir_name}")));

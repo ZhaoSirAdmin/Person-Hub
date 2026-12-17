@@ -3,13 +3,23 @@ import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { open, save } from '@tauri-apps/plugin-dialog'
 
 import TitleBar from './components/TitleBar.vue'
+import ModuleNav from './components/ModuleNav.vue'
 import SideBar from './components/SideBar.vue'
 import PersonTable from './components/PersonTable.vue'
 import PersonDetail from './components/PersonDetail.vue'
 import CardGen from './components/CardGen.vue'
+import ShareList from './components/ShareList.vue'
 import Intake from './components/Intake.vue'
+import FileScanner from './components/tools/FileScanner.vue'
+import FolderCreator from './components/tools/FolderCreator.vue'
+import OutlineReader from './components/tools/OutlineReader.vue'
+import SheetNames from './components/tools/SheetNames.vue'
+import ColumnCompare from './components/tools/ColumnCompare.vue'
+import ColumnSplit from './components/tools/ColumnSplit.vue'
+import NewlineReplace from './components/tools/NewlineReplace.vue'
 import EmptyState from './components/EmptyState.vue'
 import Toast from './components/Toast.vue'
+import InlineHost from './components/InlineHost.vue'
 import Icon from './components/Icon.vue'
 
 import { errText, isShareMode, isTauri } from './api/client'
@@ -20,6 +30,7 @@ import {
   miniOpen,
   miniSetPerson,
   openPath,
+  readImage,
   saveSettings,
   scanRoot,
 } from './api/sys'
@@ -41,6 +52,14 @@ import { hotkeysApply } from './api/sys'
 import { applyTheme, cachedTheme, type ThemeKey } from './lib/theme'
 import { safeWin } from './lib/win'
 import { byName } from './lib/format'
+import {
+  isModuleId,
+  normalizeAppGroups,
+  normalizeAppOrder,
+  normalizeGroupStyles,
+  type ModuleId,
+} from './lib/modules'
+import { visibleListColumns } from './lib/listColumns'
 import type {
   Cert,
   ExcelRow,
@@ -67,8 +86,20 @@ const scanError = ref('')
 const selectedDir = ref('')
 const search = ref('')
 const filter = ref<FilterKey>('all')
-/** 局域网共享页：只给「证件处理」这一块，名单列表和工具栏都不要 */
+/** 侧栏「筛选证件」多选勾的证件：全勾的都要有（同时具备） */
+const certPicks = ref<string[]>([])
+/** 局域网共享页（手机/平板浏览器打开）：只读。顶部两个页签：人员名单 / 证件处理 */
 const shareMode = isShareMode()
+/** 共享页现在看哪一块：list 只读名单（默认）/ gen 证件处理 */
+const shareView = ref<'list' | 'gen'>('list')
+/** 共享页宽屏（平板横屏 / 电脑浏览器）：人员名单用桌面同款布局，窄屏才用手机卡片流 */
+const shareWide = ref(
+  shareMode && typeof window !== 'undefined' && window.matchMedia('(min-width: 960px)').matches
+)
+let shareMq: MediaQueryList | null = null
+function onShareMq() {
+  shareWide.value = !!shareMq?.matches
+}
 const sortKey = ref<'name' | 'certs' | 'updated'>('name')
 const maskId = ref(true)
 const maximized = ref(false)
@@ -77,12 +108,76 @@ const searchEl = ref<HTMLInputElement | null>(null)
 const toasts = ref<ToastItem[]>([])
 let toastId = 0
 
-const genOpen = ref(false)
-/** 照片分类 / 反向匹配共用同一个面板，用模式区分入口 */
-const intakeMode = ref<'reverse' | 'sequence' | null>(null)
 const miniOn = ref(false)
 /** 当前配色（8.1）：色值在 theme.css，这里只存选了哪一套 */
 const themeKey = ref<ThemeKey>(cachedTheme())
+
+/* --------------------------- 启动进哪个界面 --------------------------- */
+
+/**
+ * 左侧「功能模块」导航：11 个模块互斥，点哪个就切到哪个。
+ * 顺序 / 分组 / 隐藏 / 分组背景都在设置里（应用管理），这里只记「现在停在哪个」。
+ */
+const viewKey = ref<ModuleId>('list')
+
+/** 认不出来的界面 id 一律回人员名单 */
+const asView = (v?: string): ModuleId => (isModuleId(v) ? v : 'list')
+
+/** 启动时按配置把界面打开；没有名单目录也照配置进，面板里自己提示 */
+function openStartView(s: Settings) {
+  goView(asView((s.rememberView && s.lastView) || s.startView))
+}
+
+/**
+ * 导航点一下就切过去。面板都是 v-if 挂载的，切走即卸载
+ * （下次进来重新读一遍类型和映射）。
+ */
+function goView(v: ModuleId) {
+  if (viewKey.value === v) return
+  viewKey.value = v
+  // 离开人员名单时把右侧详情也收起来，回来时不是「还开着上一个人」
+  if (v !== 'list') selectedDir.value = ''
+}
+
+/** 导航要用的分组信息：没存过就按默认来（后端 load 时也会洗一遍） */
+const navStyles = computed(() => normalizeGroupStyles(settings.value.groupStyles))
+const navOrder = computed(() => normalizeAppOrder(settings.value.appOrder))
+const navGroups = computed(() =>
+  normalizeAppGroups(settings.value.appGroups, navStyles.value.length)
+)
+const navHidden = computed(() => settings.value.appHidden ?? [])
+
+/** 人员名单表格当前要画的列：顺序 + 隐藏都在设置里配（设置 › 人员名单 › 列表列） */
+const listCols = computed(() =>
+  visibleListColumns(settings.value.listColumns, settings.value.listHidden)
+)
+/** 共享页表格列：去掉「操作」列（只读，没有编辑/删除） */
+const shareCols = computed(() => listCols.value.filter((c) => c.id !== 'actions'))
+
+/** 记「上次停在哪儿」：只在用户真的换了界面时落盘一次 */
+let lastSavedView: ModuleId | null = null
+watch(viewKey, (v) => {
+  // 共享页是别人手机上的只读视图，别让它把本机的「上次界面」改掉
+  if (shareMode) return
+  if (v === lastSavedView) return
+  lastSavedView = v
+  void patchSettings({ lastView: v })
+})
+
+/**
+ * 七个工具模块（文件扫描 / 文件夹创建 / 大纲读取 / 表名读取 / 列对比 / 分列 / 换行替换）
+ * 不依赖名单目录，切过去时侧栏和人员列表都收起来，整块内容区给工具面板。
+ */
+const TOOL_VIEWS: ModuleId[] = [
+  'scan',
+  'folder',
+  'outline',
+  'sheets',
+  'compare',
+  'split',
+  'newline',
+]
+const isToolView = computed(() => TOOL_VIEWS.includes(viewKey.value))
 
 /* ------------------------------- 派生 ------------------------------- */
 
@@ -104,12 +199,41 @@ const sideFilters = computed(() => {
   if (settings.value.sideIssue ?? true) {
     out.push({ key: 'issue', label: '命名 / 号码异常', tone: 'bad' })
   }
-  // 勾一个证件 = 只看有这个证件的人；标签直接用证件名，不加「有」
-  for (const t of sideCertTypes.value) {
-    out.push({ key: `has:${t}`, label: t })
-  }
   return out
 })
+
+/** 侧栏「筛选证件」多选项：设置里勾了要显示的证件类型；多选 = 同时具备（AND） */
+const certFilters = computed(() =>
+  sideCertTypes.value.map((t) => ({ name: t, count: counts.value[`has:${t}`] ?? 0 }))
+)
+
+/** 点快捷筛选项：点「全部人员」= 清掉所有筛选（含证件多选） */
+function pickFilter(k: FilterKey) {
+  filter.value = k
+  if (k === 'all') certPicks.value = []
+}
+
+function toggleCert(t: string) {
+  const next = new Set(certPicks.value)
+  if (next.has(t)) next.delete(t)
+  else next.add(t)
+  certPicks.value = [...next]
+}
+
+/**
+ * 最小化 / 收进托盘时调用：清掉人员名单的临时筛选状态。
+ *
+ * 之前只有重启程序才会清（内存状态随进程没了）；常驻后台时窗口只是藏起来、前端没卸载，
+ * 搜完一个人收托盘再打开，列表还只剩那一个人，看着像名单丢了。
+ * 这里统一成「收起再打开 = 和重启一样是完整名单」：清搜索词、侧栏筛选、证件多选、选中的人。
+ * 当前停在哪个模块、排序方式不算筛选，不动。
+ */
+function resetListView() {
+  search.value = ''
+  filter.value = 'all'
+  certPicks.value = []
+  selectedDir.value = ''
+}
 
 /** 顶部统计：按设置决定显示哪几项；人员 / 异常可以点（点了就切筛选） */
 const STAT_DEFS = [
@@ -258,9 +382,9 @@ const filtered = computed(() => {
   }
   if (filter.value === 'missing') list = list.filter((p) => p.missing.length > 0)
   if (filter.value === 'issue') list = list.filter((p) => p.issues.length > 0)
-  if (filter.value.startsWith('has:')) {
-    const t = filter.value.slice(4)
-    list = list.filter((p) => hasCertType(p, t))
+  // 证件多选：勾几个就得同时有这几个（AND），可和上面的快捷筛选叠加
+  if (certPicks.value.length) {
+    list = list.filter((p) => certPicks.value.every((t) => hasCertType(p, t)))
   }
 
 
@@ -268,6 +392,31 @@ const filtered = computed(() => {
   if (sortKey.value === 'name') arr.sort(byName)
   else if (sortKey.value === 'certs') arr.sort((a, b) => b.certs.length - a.certs.length)
   else arr.sort((a, b) => b.updated - a.updated)
+
+  // 搜了多个「或」词（赵卓 | 任克 / 赵卓 任克）：结果按你输入的顺序分段排，
+  // 先 赵卓 那一组、再 任克 那一组；同一组里保持上面选的排序（sort 是稳定的）
+  if (!plan.re && plan.groups.some((g) => g.length > 1)) {
+    const tests = plan.groups.map((g) => g.map((t) => termToTest(t)))
+    const rank = new Map<string, number[]>()
+    for (const p of arr) {
+      const hay = haystack(p)
+      rank.set(
+        p.dirName,
+        tests.map((ts) => {
+          const i = ts.findIndex((t) => t(hay))
+          return i < 0 ? 9999 : i
+        })
+      )
+    }
+    arr.sort((a, b) => {
+      const ra = rank.get(a.dirName) ?? []
+      const rb = rank.get(b.dirName) ?? []
+      for (let i = 0; i < Math.max(ra.length, rb.length); i++) {
+        if (ra[i] !== rb[i]) return (ra[i] ?? 0) - (rb[i] ?? 0)
+      }
+      return 0
+    })
+  }
   return arr
 })
 
@@ -319,8 +468,8 @@ function setMask(v: boolean) {
   void emitSettings({ maskId: v })
 }
 
-function openSettings() {
-  void openSettingsWindow().catch((e) => toast(errText(e), 'bad'))
+function openSettings(group?: string) {
+  void openSettingsWindow(group).catch((e) => toast(errText(e), 'bad'))
 }
 
 function toast(text: string, kind: ToastItem['kind'] = 'info') {
@@ -356,61 +505,99 @@ async function setHotkeyBind(on: boolean) {
   }
 }
 
-/** 照片分类/反向匹配的目标目录：空 = 名单目录 */
-async function setIntakeDest(p: string) {
-  settings.value = { ...settings.value, intakeDest: p }
-  await persist()
+/**
+ * 证件处理面板里改「生成后套标题样式」的两个键（姓名标题 / 证件名标题）。
+ * 这两个只在那里面改；「插入姓名」是全局热键，还在设置窗口的「快捷键与小窗」里。
+ */
+async function setCardgenHotkey(field: 'titleKeyName' | 'titleKeyCert', combo: string) {
+  const patch: Partial<Settings> = {}
+  if (field === 'titleKeyName') patch.titleKeyName = combo
+  else patch.titleKeyCert = combo
+  await patchSettings(patch)
 }
 
 /** 证件汇编存到哪：空 = 程序自己的 data/export */
 async function setExportDir(p: string) {
-  settings.value = { ...settings.value, exportDir: p }
-  await persist()
+  // 只补丁这一个字段；persist() 会从磁盘重读整份配置，刚改的 exportDir 会被旧值盖掉
+  await patchSettings({ exportDir: p })
 }
 
-/** 只改一个字段：读盘、合并、存盘、同步内存（不会把别的字段盖掉） */
+/**
+ * 配置写入排队：「读盘 → 合并 → 写盘」必须串行。
+ * 两个操作挨着点（比如拖窗口存一次、紧接着改快捷键）时，如果并发跑，
+ * 后一个会读到前一个还没写进去的旧盘，把自己刚改的字段连同旧的整份写回去。
+ */
+let settingsChain: Promise<void> = Promise.resolve()
+function queueSettings(job: () => Promise<void>): Promise<void> {
+  const run = settingsChain.then(job)
+  settingsChain = run.catch(() => {})
+  return run
+}
+
+/**
+ * 只改一个字段：先把内存里的值改掉（界面立刻跟着变），再排队「读盘 → 合并 → 写盘」。
+ *
+ * 界面不等存盘：存盘要读写文件、还要同步托盘/开机启动/热键，万一某一次卡住，
+ * 后面排队的写入会一起堵死，界面就变成「点了没反应」。内存先改，
+ * 就算写盘慢或失败，用户看到的也已经是新状态（失败会弹提示）。
+ */
 async function patchSettings(patch: Partial<Settings>) {
-  const disk = await loadSettings().catch(() => settings.value)
-  const next: Settings = { ...disk, ...patch }
-  settings.value = next
-  try {
-    await saveSettings(next)
-  } catch (e) {
-    toast(`配置没能保存：${errText(e)}`, 'bad')
-  }
+  settings.value = { ...settings.value, ...patch }
+  await queueSettings(async () => {
+    const disk = await loadSettings().catch(() => settings.value)
+    const next: Settings = { ...disk, ...patch }
+    settings.value = next
+    try {
+      await saveSettings(next)
+    } catch (e) {
+      toast(`配置没能保存：${errText(e)}`, 'bad')
+    }
+  })
 }
 
 async function persist() {
-  // 先读盘再合并：设置窗口可能刚改过默认证件类型、快捷键、路径这些，
-  // 主窗手里的副本是旧的，直接整份写回去会把它们盖掉（这就是"保存完再打开就没了"）
-  const disk = await loadSettings().catch(() => settings.value)
-  const next: Settings = { ...disk, rootDir: root.value, maskId: maskId.value }
-  settings.value = next
-  try {
-    await saveSettings(next)
-  } catch (e) {
-    toast(`配置没能保存：${errText(e)}`, 'bad')
-  }
+  await queueSettings(async () => {
+    // 先读盘再合并：设置窗口可能刚改过默认证件类型、快捷键、路径这些，
+    // 主窗手里的副本是旧的，直接整份写回去会把它们盖掉（这就是"保存完再打开就没了"）
+    const disk = await loadSettings().catch(() => settings.value)
+    const next: Settings = { ...disk, rootDir: root.value, maskId: maskId.value }
+    settings.value = next
+    try {
+      await saveSettings(next)
+    } catch (e) {
+      toast(`配置没能保存：${errText(e)}`, 'bad')
+    }
+  })
 }
+
+/** 扫描序号：连续切目录 / 刷新时只认最后一次的结果，旧请求晚回来不会盖掉新名单 */
+let reloadSeq = 0
 
 async function reload() {
   if (!root.value) return
+  const seq = ++reloadSeq
   loading.value = true
   scanError.value = ''
-  const t = window.setTimeout(() => (slowLoading.value = true), 300)
+  const t = window.setTimeout(() => {
+    if (seq === reloadSeq) slowLoading.value = true
+  }, 300)
   try {
     const r = await scanRoot(root.value)
+    if (seq !== reloadSeq) return
     report.value = r
     if (selectedDir.value && !r.persons.some((p) => p.dirName === selectedDir.value)) {
       selectedDir.value = ''
     }
   } catch (e) {
+    if (seq !== reloadSeq) return
     report.value = null
     scanError.value = errText(e)
   } finally {
     window.clearTimeout(t)
-    loading.value = false
-    slowLoading.value = false
+    if (seq === reloadSeq) {
+      loading.value = false
+      slowLoading.value = false
+    }
   }
 }
 
@@ -419,6 +606,7 @@ async function pickRoot(path: string) {
   selectedDir.value = ''
   search.value = ''
   filter.value = 'all'
+  certPicks.value = []
   await persist()
   await reload()
 }
@@ -577,6 +765,35 @@ function openPreview(c: Cert) {
   void openDialog('preview', { cert: c })
 }
 
+/* 共享页只读详情看大图：网页端开不了桌面弹窗（dlg_open 不在白名单），走页面内浮层 */
+const shareBig = ref<{ path: string; name: string } | null>(null)
+const shareBigSrc = ref('')
+const shareBigLoading = ref(false)
+/** 大图请求序号：连点 / 关掉再开时只认最后一次的结果 */
+let shareBigSeq = 0
+
+async function openSharePreview(c: Cert) {
+  const seq = ++shareBigSeq
+  shareBig.value = { path: c.path, name: c.certType || c.fileName }
+  shareBigSrc.value = ''
+  shareBigLoading.value = true
+  try {
+    const d = await readImage(c.path, 1800)
+    if (seq === shareBigSeq) shareBigSrc.value = d.dataUrl
+  } catch {
+    /* 读不到就留提示 */
+  } finally {
+    if (seq === shareBigSeq) shareBigLoading.value = false
+  }
+}
+
+function closeSharePreview() {
+  shareBigSeq++
+  shareBig.value = null
+  shareBigSrc.value = ''
+  shareBigLoading.value = false
+}
+
 /* ------------------------------- 工具 ------------------------------- */
 
 async function doNormalize() {
@@ -682,7 +899,7 @@ async function onClose() {
     const st = isTauri() ? await currentWindowState() : null
     // 先读一遍磁盘上的配置：配色/打码可能在设置窗口里改过，别拿内存里的旧值盖掉
     const disk = await loadSettings().catch(() => settings.value)
-    await saveSettings({ ...disk, rootDir: root.value, maskId: maskId.value, window: st })
+    await saveSettings({ ...disk, rootDir: root.value, maskId: maskId.value, window: st, lastView: viewKey.value })
   } catch {
     /* 存不上也让用户关掉 */
   }
@@ -698,8 +915,15 @@ function onKey(e: KeyboardEvent) {
 
 let unlisten: (() => void) | undefined
 let unDensity: (() => void) | undefined
+/** 事件监听的解绑把手（mini / 设置变更） */
+const unEvents: Array<() => void> = []
 
 onMounted(async () => {
+  if (shareMode) {
+    shareMq = window.matchMedia('(min-width: 960px)')
+    onShareMq()
+    shareMq.addEventListener('change', onShareMq)
+  }
   applyDensity()
   unDensity = watchDensity(() => applyDensity())
   window.addEventListener('keydown', onKey)
@@ -727,10 +951,15 @@ onMounted(async () => {
       // 拖边缩放时 onResized 每帧都来，别每帧都 IPC 问一次（会拖慢拖动的手感）。
       // 停顿 120ms 才认为「这次缩放结束了」，再去问是不是最大化状态。
       let resizeTimer = 0
+      // 系统级最小化（任务栏 / Win+D）不走标题栏按钮：靠这里发现「刚被最小化」补清一次
+      let wasMin = false
       unlisten = await win?.onResized(() => {
         window.clearTimeout(resizeTimer)
         resizeTimer = window.setTimeout(async () => {
           maximized.value = (await win?.isMaximized().catch(() => false)) ?? false
+          const min = (await win?.isMinimized().catch(() => false)) ?? false
+          if (min && !wasMin) resetListView()
+          wasMin = min
         }, 120)
       })
     }
@@ -751,18 +980,34 @@ onMounted(async () => {
     } else if (root.value) {
       await reload()
     }
+
+    // 启动界面：设置里选了哪个就进哪个（局域网共享页固定证件处理；dev 预览不动）
+    if (!shareMode && !demo) {
+      openStartView(s)
+      lastSavedView = viewKey.value
+    }
+
     info.value = await appInfo().catch(() => info.value)
 
   if (isTauri()) {
     const { listen } = await import('@tauri-apps/api/event')
-    await listen('mini-closed', () => {
-      miniOn.value = false
-    })
-    await listen('mini-opened', () => {
-      miniOn.value = true
-    })
+    // 这几个监听活到窗口销毁为止；留个把手，卸载时一起摘掉（不然热更新/重载会叠加监听）
+    unEvents.push(
+      await listen('mini-closed', () => {
+        miniOn.value = false
+      })
+    )
+    unEvents.push(
+      await listen('mini-opened', () => {
+        miniOn.value = true
+      })
+    )
+    // 主窗被收起（常驻后台入托盘）/ 从托盘或热键唤回来：都清一次列表筛选，
+    // 保证再看到的是完整名单（和重启程序后的表现一致）
+    unEvents.push(await listen('main-hidden', () => resetListView()))
+    unEvents.push(await listen('main-shown', () => resetListView()))
     // 设置窗口里改了配色 / 打码：主界面立刻跟上
-    await listen<{
+    unEvents.push(await listen<{
       theme?: string
       maskId?: boolean
       sideMissing?: boolean
@@ -770,11 +1015,25 @@ onMounted(async () => {
       sideCertTypes?: string[]
       statItems?: string[]
       rootDir?: string
+      intakeDest?: string
+      exportDir?: string
+      /** 设置 › 应用管理改过导航结构（顺序 / 隐藏 / 分组 / 背景），要整份重读 */
+      apps?: boolean
     }>('settings-changed', (e) => {
       const t = e.payload?.theme
       if (t && t !== themeKey.value) {
         themeKey.value = applyTheme(t)
         settings.value = { ...settings.value, theme: t }
+      }
+      // 应用管理改了导航：整份重读，导航立刻重排
+      if (e.payload?.apps) {
+        void loadSettings()
+          .then((s) => {
+            settings.value = s
+            // 当前模块被隐藏了 → 退回人员名单，别停在看不见的界面上
+            if (navHidden.value.includes(viewKey.value)) goView('list')
+          })
+          .catch(() => {})
       }
       const m = e.payload?.maskId
       if (typeof m === 'boolean' && m !== maskId.value) {
@@ -798,6 +1057,9 @@ onMounted(async () => {
         }
         // 当前筛选项被关掉了就退回「全部人员」，免得列表空空如也
         if (!sideFilters.value.some((f) => f.key === filter.value)) filter.value = 'all'
+        // 设置里把某个证件从侧栏隐藏了：已勾的也摘掉，别留着看不见的筛选条件
+        const keep = certPicks.value.filter((t) => sideCertTypes.value.includes(t))
+        if (keep.length !== certPicks.value.length) certPicks.value = keep
       }
       // 设置里换了名单目录：重新读一遍
       if (p2.rootDir && p2.rootDir !== root.value) {
@@ -805,12 +1067,24 @@ onMounted(async () => {
         settings.value = { ...settings.value, rootDir: p2.rootDir }
         void reload()
       }
+      // 材料归位目标目录 / 汇编导出目录：主界面手里的副本跟着变（Intake / CardGen 都从这儿取）
+      if (typeof p2.intakeDest === 'string' || typeof p2.exportDir === 'string') {
+        settings.value = {
+          ...settings.value,
+          intakeDest: typeof p2.intakeDest === 'string' ? p2.intakeDest : settings.value.intakeDest,
+          exportDir: typeof p2.exportDir === 'string' ? p2.exportDir : settings.value.exportDir,
+        }
+      }
     })
+    )
   }
     // 浏览器预览：?q=xxx 直接带上搜索词，方便验证多词 / 正则
     if (devQ?.get('q')) search.value = devQ.get('q') as string
-    if (devQ?.get('gen') || shareMode) genOpen.value = true
-    if (devQ?.get('intake')) intakeMode.value = devQ.get('mode') === 'sequence' ? 'sequence' : 'reverse'
+    // ?view=模块id 直接切到某个模块（共享页有自己的页签，不走 viewKey）
+    const devView = devQ?.get('view')
+    // 共享页支持 ?tab=gen 直接看证件处理（默认停在人员名单）
+    if (shareMode && devQ?.get('tab') === 'gen') shareView.value = 'gen'
+    if (!shareMode && isModuleId(devView)) viewKey.value = devView
     const devTheme = devQ?.get('theme')
     if (devTheme) themeKey.value = applyTheme(devTheme)
   } catch (e) {
@@ -822,9 +1096,11 @@ onMounted(async () => {
 })
 
 onUnmounted(() => {
+  shareMq?.removeEventListener('change', onShareMq)
   window.removeEventListener('keydown', onKey)
   unlisten?.()
   unDensity?.()
+  for (const off of unEvents.splice(0)) off()
 })
 </script>
 
@@ -844,20 +1120,87 @@ onUnmounted(() => {
       :subtitle="root || '未选择名单目录'"
       :maximized="maximized"
       @close="onClose"
+      @minimize="resetListView"
     />
 
     <div class="main">
-      <SideBar
+      <!-- 竖排「功能模块」导航：始终在最左边，面板只盖右边的内容区 -->
+      <ModuleNav
         v-if="!shareMode"
+        :active="viewKey"
+        :order="navOrder"
+        :groups="navGroups"
+        :styles="navStyles"
+        :hidden="navHidden"
+        @select="goView"
+        @open-settings="openSettings()"
+      />
+
+      <!-- 共享页（手机/别的电脑浏览器）：左侧竖排切换栏，和桌面版「功能模块」同一位置、同一套样式 -->
+      <aside v-if="shareMode" class="share-nav">
+        <div class="sn-title">功能模块</div>
+        <div class="sn-group" role="tablist" aria-label="共享内容">
+          <button
+            type="button"
+            role="tab"
+            class="sn-btn"
+            :aria-selected="shareView === 'list'"
+            :class="{ on: shareView === 'list' }"
+            title="人员名单：搜索、筛选、点人看证件"
+            @click="shareView = 'list'"
+          >
+            人员名单
+          </button>
+          <button
+            type="button"
+            role="tab"
+            class="sn-btn"
+            :aria-selected="shareView === 'gen'"
+            :class="{ on: shareView === 'gen' }"
+            title="证件处理：勾选类型、生成 Word"
+            @click="shareView = 'gen'"
+          >
+            证件处理
+          </button>
+        </div>
+        <div class="sn-grow" />
+        <p class="sn-note">只能看和生成<br />改设置请到电脑上</p>
+      </aside>
+
+      <div class="content">
+      <!-- 共享页「人员名单」窄屏（手机）：只读卡片流；宽屏用桌面同款左筛选栏 + 表格 + 右侧详情 -->
+      <ShareList
+        v-if="shareMode && shareView === 'list' && !shareWide"
+        :persons="filtered"
+        :total="persons.length"
+        :counts="counts"
+        :filters="sideFilters"
+        :filter="filter"
+        :cert-filters="certFilters"
+        :cert-picks="certPicks"
+        :search="search"
+        :mask-id="maskId"
+        @update:search="search = $event"
+        @update:filter="pickFilter"
+        @toggle-cert="toggleCert"
+        @clear-certs="certPicks = []"
+      />
+
+      <SideBar
+        v-if="(!shareMode && !isToolView) || (shareMode && shareView === 'list' && shareWide)"
         :counts="counts"
         :stats="sideStats"
         :filters="sideFilters"
         :filter="filter"
+        :cert-filters="certFilters"
+        :cert-picks="certPicks"
         :mask-id="maskId"
         :version="info.version"
         :portable="info.portable"
         :data-root="info.dataRoot"
-        @update:filter="filter = $event"
+        @update:filter="pickFilter"
+        @toggle-cert="toggleCert"
+        @clear-certs="certPicks = []"
         @update:mask-id="setMask($event)"
         :mini-on="miniOn"
         @update:mini-on="toggleMini($event)"
@@ -865,7 +1208,10 @@ onUnmounted(() => {
         @open-settings="openSettings"
       />
 
-      <section v-if="!shareMode" class="stage">
+      <section
+        v-if="(!shareMode && !isToolView) || (shareMode && shareView === 'list' && shareWide)"
+        class="stage"
+      >
         <div class="toolbar">
           <div class="search">
             <Icon name="search" :size="14" class="sicon" />
@@ -899,7 +1245,7 @@ onUnmounted(() => {
             <Icon name="copy" :size="14" />
           </button>
           <div class="grow" />
-          <div class="tgroup">
+          <div v-if="!shareMode" class="tgroup">
             <button class="btn btn-sm btn-accent" :disabled="!root" @click="doNormalize">
               <Icon name="wand" :size="13" />规范命名
             </button>
@@ -914,18 +1260,12 @@ onUnmounted(() => {
               <Icon name="download" :size="14" />
             </button>
           </div>
-          <div class="tgroup">
-            <button class="btn btn-sm btn-accent" :disabled="!root" @click="intakeMode = 'sequence'">
-              <Icon name="folder" :size="13" />照片分类
-            </button>
-            <button class="btn btn-sm btn-accent" :disabled="!root" @click="intakeMode = 'reverse'">
-              <Icon name="swap" :size="13" />反向匹配
-            </button>
-            <button class="btn btn-sm btn-accent" :disabled="!root" @click="genOpen = true">
-              <Icon name="file" :size="13" />证件处理
-            </button>
-          </div>
-          <button class="btn btn-sm btn-primary" :disabled="!root" @click="openCreate">
+          <button
+            v-if="!shareMode"
+            class="btn btn-sm btn-primary"
+            :disabled="!root"
+            @click="openCreate"
+          >
             <Icon name="plus" :size="13" />新增人员
           </button>
         </div>
@@ -936,8 +1276,12 @@ onUnmounted(() => {
             v-if="!root"
             icon="folder"
             title="先选一个名单目录"
-            desc="目录长这样：名单\姓名+身份证号\姓名+身份证号-证件类型.png。选好之后这里会列出所有人，缺哪张证件、名字哪里不规范都会标出来。"
-            action="选择名单目录"
+            :desc="
+              shareMode
+                ? '主机还没有设置名单目录，请在电脑上的「设置 › 文件与数据」里选择。'
+                : '目录长这样：名单\\姓名+身份证号\\姓名+身份证号-证件类型.png。选好之后这里会列出所有人，缺哪张证件、名字哪里不规范都会标出来。'
+            "
+            :action="shareMode ? '' : '选择名单目录'"
             @action="pickRoot('D:\\示例数据\\名单')"
           />
 
@@ -962,8 +1306,12 @@ onUnmounted(() => {
             v-else-if="report && persons.length === 0"
             icon="users"
             title="这个目录里没有人员文件夹"
-            desc="人员文件夹的名字必须是「姓名+身份证号」。可以先新增一个人，或者用 Excel 批量建。"
-            action="新增第一个人员"
+            :desc="
+              shareMode
+                ? '主机名单目录里还没有人员文件夹。'
+                : '人员文件夹的名字必须是「姓名+身份证号」。可以先新增一个人，或者用 Excel 批量建。'
+            "
+            :action="shareMode ? '' : '新增第一个人员'"
             @action="openCreate"
           />
 
@@ -974,7 +1322,7 @@ onUnmounted(() => {
             title="没有符合条件的人"
             :desc="search ? `「${search}」没匹配到任何人` : '换个筛选条件试试'"
             action="看全部人员"
-            @action="filter = 'all'; search = ''"
+            @action="filter = 'all'; search = ''; certPicks = []"
           />
 
           <PersonTable
@@ -983,6 +1331,8 @@ onUnmounted(() => {
             :selected-dir="selectedDir"
             :mask-id="maskId"
             :sort-key="sortKey"
+            :columns="shareMode ? shareCols : listCols"
+            :readonly="shareMode"
             @select="selectedDir = $event"
             @edit="openEdit"
             @remove="askDeletePerson"
@@ -993,55 +1343,79 @@ onUnmounted(() => {
       </section>
 
       <CardGen
-        v-if="genOpen"
+        v-if="shareMode ? shareView === 'gen' : viewKey === 'gen'"
         :root="root"
-        :persons="filtered"
+        :persons="persons"
         :selected="selectedDir"
         :export-path="settings.exportDir"
         :default-types="settings.defaultCertTypes ?? []"
         :hotkey-bind="settings.hotkeyBind ?? true"
+        :title-key-name="settings.titleKeyName"
+        :title-key-cert="settings.titleKeyCert"
         @hotkey-bind="setHotkeyBind"
+        @hotkey-change="setCardgenHotkey"
         :standalone="shareMode"
-        @close="shareMode ? undefined : (genOpen = false)"
+        @close="shareMode ? undefined : goView('list')"
         @toast="toast"
         @export-change="setExportDir"
       />
 
       <Intake
-        v-if="intakeMode"
+        v-if="viewKey === 'sequence' || viewKey === 'reverse'"
         :root="root"
-        :persons="filtered"
+        :persons="persons"
         :selected="selectedDir"
-        :initial-mode="intakeMode ?? 'reverse'"
+        :initial-mode="viewKey === 'sequence' ? 'sequence' : 'reverse'"
         :dest="settings.intakeDest"
         :default-types="settings.defaultCertTypes ?? []"
-        @close="intakeMode = null"
-        @dest-change="setIntakeDest"
+        @close="goView('list')"
+        @open-settings="openSettings"
         @toast="toast"
         @done="reload"
-        @new-person="intakeMode = null; openCreate()"
+        @new-person="goView('list'); openCreate()"
       />
+
+      <!-- 七个工具模块：各自独立，不依赖名单目录 -->
+      <FileScanner v-if="viewKey === 'scan'" @toast="toast" />
+      <FolderCreator v-if="viewKey === 'folder'" @toast="toast" />
+      <OutlineReader v-if="viewKey === 'outline'" @toast="toast" />
+      <SheetNames v-if="viewKey === 'sheets'" @toast="toast" />
+      <ColumnCompare v-if="viewKey === 'compare'" />
+      <ColumnSplit v-if="viewKey === 'split'" />
+      <NewlineReplace v-if="viewKey === 'newline'" />
 
       <Transition name="slide">
         <PersonDetail
-          v-if="current"
+          v-if="current && viewKey === 'list' && (!shareMode || (shareView === 'list' && shareWide))"
           :person="current"
           :mask-id="maskId"
+          :readonly="shareMode"
           @close="selectedDir = ''"
           @edit="openEdit"
           @remove="askDeletePerson"
           @open-folder="openPath($event.path)"
           @add-cert="openAddCert"
-          @preview="openPreview"
+          @preview="shareMode ? openSharePreview($event) : openPreview($event)"
           @rename-cert="openRenameCert"
           @replace-cert="openReplaceCert"
           @delete-cert="askDeleteCert"
         />
       </Transition>
+      </div>
+    </div>
+
+    <!-- 共享页只读详情里点证件看大图（网页端不能开桌面弹窗） -->
+    <div v-if="shareBig" class="share-big" @click="closeSharePreview">
+      <img v-if="shareBigSrc" :src="shareBigSrc" :alt="shareBig.name" @click.stop />
+      <span v-else-if="shareBigLoading" class="sb-tip">正在读取大图…</span>
+      <span v-else class="sb-tip">这张图暂时读不到</span>
+      <div class="sb-cap">{{ shareBig.name }}</div>
     </div>
 
     <!-- 弹窗都在独立小窗里（设置、新增人员、确认、看大图…），主窗只留提示条 -->
     <Toast :items="toasts" />
+    <!-- 工具模块的页面内提示 / 输入框 / 确认框（和两个工具小窗共用一套，见 lib/inline.ts） -->
+    <InlineHost />
   </div>
 </template>
 
@@ -1062,9 +1436,112 @@ onUnmounted(() => {
   border-color: transparent;
 }
 
+/* 共享页左侧竖排切换栏：和桌面版「功能模块」导航同一位置、同一套样式 */
+.share-nav {
+  flex: none;
+  width: 148px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  background: var(--panel);
+  border-right: 1px solid var(--border);
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+}
+.sn-title {
+  padding: 2px 8px 0;
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  color: var(--text-sub);
+  white-space: nowrap;
+}
+.sn-group {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--accent) 8%, transparent);
+  border: 1px solid color-mix(in srgb, var(--accent) 14%, transparent);
+}
+.sn-btn {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: calc(var(--ctl-h) + 4px);
+  padding: 0 10px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-ctl);
+  background: transparent;
+  color: var(--text-sub);
+  font: inherit;
+  font-size: var(--fs);
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 0.14s, color 0.14s;
+}
+.sn-btn:hover {
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  color: var(--text);
+}
+.sn-btn.on {
+  background: color-mix(in srgb, var(--accent) 26%, transparent);
+  color: var(--text);
+  font-weight: 600;
+}
+.sn-btn.on:hover {
+  background: color-mix(in srgb, var(--accent) 32%, transparent);
+}
+.sn-grow {
+  flex: 1;
+  min-height: 8px;
+}
+.sn-note {
+  margin: 0;
+  padding: 4px 8px 2px;
+  font-size: var(--fs-xs, 11px);
+  line-height: 1.5;
+  color: var(--text-dim);
+}
+@media (max-width: 560px) {
+  .share-nav {
+    width: 104px;
+    padding: 8px 6px;
+    gap: 6px;
+  }
+  .sn-group {
+    padding: 4px;
+  }
+  .sn-btn {
+    height: calc(var(--ctl-h) + 2px);
+    padding: 0 4px;
+    font-size: 12px;
+  }
+  .sn-title,
+  .sn-note {
+    padding-left: 4px;
+    padding-right: 4px;
+  }
+}
+
 .main {
   position: relative;
   flex: 1;
+  min-height: 0;
+  display: flex;
+}
+
+/* 模块导航右边的整块内容区：面板（证件处理 / 照片分类 / 反向匹配）都是 absolute inset:0，
+   挂在这一层上，所以只会盖住内容区，最左边的「功能模块」导航始终露着 */
+.content {
+  position: relative;
+  flex: 1;
+  min-width: 0;
   min-height: 0;
   display: flex;
 }
@@ -1277,5 +1754,30 @@ onUnmounted(() => {
 }
 .app-shell[data-maximized='true'] .edge-grab {
   display: none;
+}
+
+/* 共享页只读详情的大图浮层 */
+.share-big {
+  position: fixed;
+  inset: 0;
+  z-index: 9999;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 18px;
+  background: rgba(0, 0, 0, 0.86);
+}
+.share-big img {
+  max-width: 100%;
+  max-height: calc(100% - 36px);
+  object-fit: contain;
+  border-radius: 6px;
+}
+.share-big .sb-tip,
+.share-big .sb-cap {
+  color: #cfd3d8;
+  font-size: 13px;
 }
 </style>

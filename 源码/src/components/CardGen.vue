@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import Icon from './Icon.vue'
 import { open as openDialogFile, save as saveDialog } from '@tauri-apps/plugin-dialog'
 import { errText, isTauri } from '../api/client'
@@ -7,6 +7,7 @@ import { openPath } from '../api/sys'
 import { isShareMode } from '../api/client'
 import { downloadShared } from '../lib/share'
 import { openDialog } from '../lib/dialog'
+import { comboFromEvent, prettyCombo } from '../lib/hotkey'
 import {
   cardgenBootstrap,
   checkMissing,
@@ -36,6 +37,10 @@ const props = defineProps<{
   defaultTypes?: string[]
   /** 启用快捷键绑定（原版「功能」区的那一项） */
   hotkeyBind?: boolean
+  /** 生成后套「姓名标题」样式的键；空 = 不按 */
+  titleKeyName?: string
+  /** 生成后套「证件名标题」样式的键；空 = 不按 */
+  titleKeyCert?: string
   /** 独立模式（局域网共享页）：没有主界面可退回，所以不显示关闭按钮 */
   standalone?: boolean
 }>()
@@ -44,6 +49,8 @@ const emit = defineEmits<{
   toast: [string, ToastItem['kind']]
   'export-change': [string]
   'hotkey-bind': [boolean]
+  /** 改键：field 是设置字段名，combo 是 alt+1 这种小写写法；空串 = 清除 */
+  'hotkey-change': [field: 'titleKeyName' | 'titleKeyCert', combo: string]
 }>()
 
 const loading = ref(true)
@@ -70,8 +77,61 @@ const opts = reactive({
 })
 
 /** 默认保存位置（bootstrap 给的 data/export），设置里改过就用设置里的 */
-/** 「启用快捷键绑定」跟着设置走 */
-const hotkeyBind = computed(() => props.hotkeyBind ?? true)
+/**
+ * 「启用快捷键绑定」跟着设置走，但点一下要立刻生效 —— 存盘是异步的，
+ * 不能让勾选框和下面两条键位等它。本地先改，父组件存完再同步回来。
+ */
+const hotkeyBind = ref(props.hotkeyBind ?? true)
+watch(
+  () => props.hotkeyBind,
+  (v) => {
+    hotkeyBind.value = v ?? true
+  }
+)
+function onBindChange(e: Event) {
+  const on = (e.target as HTMLInputElement).checked
+  hotkeyBind.value = on
+  emit('hotkey-bind', on)
+}
+
+/**
+ * 生成后套标题样式的两个键（姓名标题 / 证件名标题）**只在「功能」区里改**，
+ * 跟「启用快捷键绑定」开关挨着，不再散到设置窗口里。
+ * （「插入姓名」是全局热键，跟小窗那两条一起在「设置 → 快捷键与小窗」里改。）
+ */
+type RecKey = 'tname' | 'tcert'
+type HotkeyField = 'titleKeyName' | 'titleKeyCert'
+const REC_FIELD: Record<RecKey, HotkeyField> = {
+  tname: 'titleKeyName',
+  tcert: 'titleKeyCert',
+}
+const recording = ref<RecKey | null>(null)
+const titleNameShown = computed(() => (props.titleKeyName ?? '').trim())
+const titleCertShown = computed(() => (props.titleKeyCert ?? '').trim())
+
+function startRec(which: RecKey) {
+  recording.value = which
+}
+/** 录键：按下什么就记什么（单键、组合键都行），Esc 取消 */
+function onRecKey(e: KeyboardEvent) {
+  if (!recording.value) return
+  e.preventDefault()
+  e.stopPropagation()
+  if (e.key === 'Escape') {
+    recording.value = null
+    return
+  }
+  // 统一转成后端和全局热键插件都认的键名；Win 组合不用于套标题样式
+  const combo = comboFromEvent(e)
+  if (!combo) return
+  const which = recording.value
+  recording.value = null
+  emit('hotkey-change', REC_FIELD[which], combo)
+}
+/** 清除（不按键 / 不注册） */
+function clearHotkey(field: HotkeyField) {
+  emit('hotkey-change', field, '')
+}
 
 const bootExport = ref('')
 const outDir = computed(() => (props.exportPath ?? '').trim() || bootExport.value)
@@ -177,8 +237,10 @@ const dropOver = ref('')
 const orderEditing = ref<{ name: string; value: string } | null>(null)
 
 /** 拖到某一行上：把它挪到那一行的位置 */
+/** 拖到某一行上：把它挪到那一行的位置（网页端不让改顺序：改的是主机上的配置） */
 function dropOn(target: string) {
   dropOver.value = ''
+  if (props.standalone) return
   const from = types.value.findIndex((t) => t.name === dragName.value)
   const to = types.value.findIndex((t) => t.name === target)
   dragName.value = ''
@@ -192,6 +254,7 @@ function dropOn(target: string) {
 
 /** 双击：就地输序号，回车把它插到那个位置（跟原版双击序号改序一致） */
 function startOrder(t: { name: string }) {
+  if (props.standalone) return
   const i = types.value.findIndex((x) => x.name === t.name) + 1
   orderEditing.value = { name: t.name, value: String(i) }
 }
@@ -419,14 +482,16 @@ async function doGenerate() {
 }
 
 onMounted(async () => {
+  // 录键要用捕获阶段，不然会被输入框之类的先吃掉
+  window.addEventListener('keydown', onRecKey, true)
   try {
     const b = await cardgenBootstrap(props.root)
     types.value = b.types
     discovered.value = b.discovered
     rules.value = b.mapping
     bootExport.value = b.exportDir
-    // 浏览器预览：?map=tree 直接展开导图
-    if (new URLSearchParams(location.search).get('map') === 'tree') {
+    // 浏览器预览：?map=tree 直接展开导图（共享页不给开：映射是主机配置，网页端只能看和生成）
+    if (!props.standalone && new URLSearchParams(location.search).get('map') === 'tree') {
       mapOpen.value = true
       mapView.value = 'tree'
     }
@@ -441,6 +506,10 @@ onMounted(async () => {
     loading.value = false
   }
 })
+
+onUnmounted(() => {
+  window.removeEventListener('keydown', onRecKey, true)
+})
 </script>
 
 <template>
@@ -452,6 +521,7 @@ onMounted(async () => {
         <span class="hint">选类型 → 定映射 → 出 Word</span>
       </div>
       <div class="grow" />
+      <span v-if="!root" class="hint is-bad">还没选名单目录，点右上角关闭回人员列表选一个</span>
       <span class="hint" :class="{ 'is-bad': tooMany }">
         将生成 {{ dirs.length }} 人 · {{ checkedList.length }} 个类型{{ tooMany ? ' · 超过 500，请分批' : '' }}
       </span>
@@ -491,7 +561,7 @@ onMounted(async () => {
             :key="t.name"
             class="trow"
             :class="{ lifting: dragName === t.name }"
-            draggable="true"
+            :draggable="!standalone"
             @dragstart="dragName = t.name"
             @dragend="dragName = ''"
             @dragover.prevent="dropOver = t.name"
@@ -516,7 +586,11 @@ onMounted(async () => {
                 @blur="applyOrder()"
               />
             </span>
-            <span v-else class="tn ellipsis" :title="`${t.name}（拖动可调顺序，双击改序号）`">
+            <span
+              v-else
+              class="tn ellipsis"
+              :title="standalone ? t.name : `${t.name}（拖动可调顺序，双击改序号）`"
+            >
               {{ t.name }}
             </span>
             <span class="ord" :title="'第 ' + (types.findIndex((x) => x.name === t.name) + 1) + ' 位'">
@@ -581,7 +655,7 @@ onMounted(async () => {
         </div>
 
         <!-- 映射规则：从底部那条挪到右栏按钮，点开是浮层 -->
-        <div v-if="mapOpen" class="mapsheet" @click.self="mapOpen = false">
+        <div v-if="mapOpen && !standalone" class="mapsheet" @click.self="mapOpen = false">
           <div class="mpanel">
             <div class="maphead">
               <Icon name="swap" :size="14" class="mchev" />
@@ -696,14 +770,52 @@ onMounted(async () => {
               <input
                 type="checkbox"
                 :checked="hotkeyBind"
-                @change="emit('hotkey-bind', ($event.target as HTMLInputElement).checked)"
+                @change="onBindChange"
               />
               启用快捷键绑定
             </label>
-            <p class="hint">
-              证件位置与文档生成位置在「设置 → 证件处理」里改；绑定的按键在「设置 → 录入小窗」
-              里改。生成时会按当前组合键把姓名打进文档。
-            </p>
+
+            <!-- 没启用就不显示这两条键位，勾上才出来 -->
+            <div v-if="hotkeyBind" class="keylist">
+              <div class="krow">
+                <span class="klabel" title="生成后把「姓名」那一级标题套成你在 WPS / Word 里绑好的样式">姓名标题</span>
+                <button
+                  class="kcap"
+                  :class="{ rec: recording === 'tname', empty: !titleNameShown && recording !== 'tname' }"
+                  :title="recording === 'tname' ? '按下要用的键，Esc 取消' : '点这里改键（单键、组合键都行，比如 Alt+1）'"
+                  @click="startRec('tname')"
+                >
+                  {{ recording === 'tname' ? '按下新键…' : titleNameShown ? prettyCombo(titleNameShown) : '未绑定' }}
+                </button>
+                <button
+                  v-if="titleNameShown"
+                  class="kclear"
+                  title="清除（不按这个键）"
+                  @click="clearHotkey('titleKeyName')"
+                >
+                  ×
+                </button>
+              </div>
+              <div class="krow">
+                <span class="klabel" title="生成后把「证件名」那一级标题套成你绑好的样式">证件名标题</span>
+                <button
+                  class="kcap"
+                  :class="{ rec: recording === 'tcert', empty: !titleCertShown && recording !== 'tcert' }"
+                  :title="recording === 'tcert' ? '按下要用的键，Esc 取消' : '点这里改键（单键、组合键都行，比如 Alt+2）'"
+                  @click="startRec('tcert')"
+                >
+                  {{ recording === 'tcert' ? '按下新键…' : titleCertShown ? prettyCombo(titleCertShown) : '未绑定' }}
+                </button>
+                <button
+                  v-if="titleCertShown"
+                  class="kclear"
+                  title="清除（不按这个键）"
+                  @click="clearHotkey('titleKeyCert')"
+                >
+                  ×
+                </button>
+              </div>
+            </div>
           </div>
 
           <div v-if="result" class="sect ok">
@@ -721,7 +833,7 @@ onMounted(async () => {
               <button v-else class="btn btn-sm" @click="openPath(result.path)">
                 <Icon name="folder" :size="13" />打开位置
               </button>
-              <button class="btn btn-sm" @click="doExportRecords">
+              <button v-if="!standalone" class="btn btn-sm" @click="doExportRecords">
                 <Icon name="download" :size="13" />生成记录
               </button>
             </div>
@@ -1359,6 +1471,83 @@ input[type='radio'] {
 .hint-inline {
   color: var(--text-dim);
   font-size: var(--fs-sm);
+}
+/* 快捷键两条：名称 + 键帽（右边可带一个清除 ×）。没勾「启用快捷键绑定」时整块不显示 */
+.keylist {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 8px;
+  padding: 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-box);
+  background: color-mix(in srgb, var(--card) 55%, transparent);
+}
+.krow {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.klabel {
+  flex: 1;
+  min-width: 0;
+  font-size: var(--fs-sm);
+  color: var(--text-sub);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.kcap {
+  flex: none;
+  height: 26px;
+  padding: 0 8px;
+  border: 1px solid var(--border-hi);
+  border-bottom-width: 2px;
+  border-radius: 7px;
+  background: var(--card-hi);
+  color: var(--text);
+  font-family: var(--font-mono);
+  font-size: var(--fs-sm);
+  letter-spacing: 0.03em;
+  cursor: pointer;
+  transition: border-color 0.14s, color 0.14s, background 0.14s, transform 0.08s;
+}
+.kcap:hover {
+  border-color: color-mix(in srgb, var(--accent) 70%, var(--border-hi));
+  color: var(--accent);
+}
+.kcap:active {
+  transform: translateY(1px);
+  border-bottom-width: 1px;
+}
+.kcap.empty {
+  border-style: dashed;
+  color: var(--text-dim);
+  font-family: inherit;
+  letter-spacing: 0;
+}
+.kcap.rec {
+  border-color: var(--accent);
+  border-style: solid;
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+  color: var(--text);
+  font-family: inherit;
+}
+.kclear {
+  flex: none;
+  border: 0;
+  background: transparent;
+  color: var(--text-dim);
+  font-size: 14px;
+  line-height: 1;
+  padding: 4px 5px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+.kclear:hover {
+  color: var(--danger);
+  background: color-mix(in srgb, var(--danger) 14%, transparent);
 }
 /* 隐藏人名后的间距：只在勾了「隐藏姓名」时才出现 */
 .gap-opts {

@@ -36,7 +36,7 @@ fn authorized(state: &ShareState, headers: &HeaderMap) -> bool {
         return false;
     };
     let now = super::now_secs();
-    let mut tokens = state.tokens.lock().unwrap();
+    let mut tokens = super::lock_ok(&state.tokens);
     tokens.retain(|_, exp| *exp > now);
     tokens.contains_key(token)
 }
@@ -68,7 +68,7 @@ async fn login(State(state): State<Arc<ShareState>>, Json(body): Json<Value>) ->
     let now = super::now_secs();
     if !state.allow_anonymous {
         {
-            let mut f = state.login_fail.lock().unwrap();
+            let mut f = super::lock_ok(&state.login_fail);
             if f.0 >= 5 && now < f.1 {
                 return (
                     StatusCode::TOO_MANY_REQUESTS,
@@ -85,7 +85,7 @@ async fn login(State(state): State<Arc<ShareState>>, Json(body): Json<Value>) ->
         }
         let given = body.get("password").and_then(|v| v.as_str()).unwrap_or("");
         if !super::password_matches(given, &state.password) {
-            let mut f = state.login_fail.lock().unwrap();
+            let mut f = super::lock_ok(&state.login_fail);
             f.0 += 1;
             if f.0 >= 5 {
                 f.1 = now + 30;
@@ -100,13 +100,9 @@ async fn login(State(state): State<Arc<ShareState>>, Json(body): Json<Value>) ->
                 .into_response();
         }
     }
-    *state.login_fail.lock().unwrap() = (0, 0);
+    *super::lock_ok(&state.login_fail) = (0, 0);
     let token = super::random_token();
-    state
-        .tokens
-        .lock()
-        .unwrap()
-        .insert(token.clone(), now + super::TOKEN_TTL_SECS);
+    super::lock_ok(&state.tokens).insert(token.clone(), now + super::TOKEN_TTL_SECS);
     Json(json!({ "ok": true, "data": { "token": token } })).into_response()
 }
 
@@ -147,29 +143,10 @@ struct DownloadQuery {
     path: String,
 }
 
-/// 只让下载「数据目录」和「名单目录」下的文件，别把整台机器变成下载站
+/// 只让下载「数据目录 / 名单目录 / 导出目录」下的文件，别把整台机器变成下载站。
+/// 与网页图片读取共用同一道规范化路径检查，避免两个接口的白名单不一致。
 fn download_allowed(state: &ShareState, path: &Path) -> bool {
-    let Ok(settings) = crate::settings::load(&state.app) else {
-        return false;
-    };
-    let mut roots: Vec<PathBuf> = Vec::new();
-    if let Ok(p) = crate::paths::data_root(&state.app) {
-        roots.push(p);
-    }
-    if !settings.root_dir.trim().is_empty() {
-        roots.push(PathBuf::from(settings.root_dir.trim()));
-    }
-    if !settings.export_dir.trim().is_empty() {
-        roots.push(PathBuf::from(settings.export_dir.trim()));
-    }
-    let Ok(target) = std::fs::canonicalize(path) else {
-        return false;
-    };
-    roots.iter().any(|root| {
-        std::fs::canonicalize(root)
-            .map(|r| target == r || target.starts_with(&r))
-            .unwrap_or(false)
-    })
+    super::shared_file_allowed(&state.app, path)
 }
 
 async fn download(
@@ -181,13 +158,24 @@ async fn download(
         return unauthorized();
     }
     let path = PathBuf::from(q.path.trim());
-    if !path.is_file() {
-        return (StatusCode::NOT_FOUND, "文件不见了").into_response();
-    }
+    // 先判权限（目录外的一律 403，不顺带透露主机上有没有这个文件）
     if !download_allowed(&state, &path) {
         return (StatusCode::FORBIDDEN, "这个位置的文件不允许下载").into_response();
     }
-    let Ok(bytes) = std::fs::read(&path) else {
+    // 再看文件大小：导出目录里可能放着很大的文件，整份读进内存会把内存吃满
+    const MAX_DOWNLOAD_BYTES: u64 = 300 * 1024 * 1024;
+    let meta = match tokio::fs::metadata(&path).await {
+        Ok(m) => m,
+        Err(_) => return (StatusCode::NOT_FOUND, "文件不见了").into_response(),
+    };
+    if !meta.is_file() {
+        return (StatusCode::NOT_FOUND, "文件不见了").into_response();
+    }
+    if meta.len() > MAX_DOWNLOAD_BYTES {
+        return (StatusCode::PAYLOAD_TOO_LARGE, "文件太大，无法下载").into_response();
+    }
+    // 异步读文件：大文件别堵住共享服务的 tokio 工作线程
+    let Ok(bytes) = tokio::fs::read(&path).await else {
         return (StatusCode::INTERNAL_SERVER_ERROR, "读文件失败").into_response();
     };
     let name = path

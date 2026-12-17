@@ -6,6 +6,12 @@
 //! - progid 依次尝试 kwps.application → wps.application → Word.Application
 //! - 只 `Save` + `Close` 自己的文档，**绝不 Quit**（不会关掉用户已开的窗口）
 //! - SendKeys 失败时回退到 keybd_event 合成按键
+//!
+//! 现在实际在用的是 `apply_title_styles`：COM 里按标题匹配段落，**先按用户给的快捷键**
+//! （`wininput::send_combo` 发键，触发 WPS/Word 里绑好的样式），键没生效再退回内置
+//! 「标题 1 / 标题 2」。下面那套旧的 SendKeys / keybd_event 方案留着当兜底参考，
+//! 模块允许有暂时没人调用的函数 —— 别当成垃圾删掉。
+#![allow(dead_code)]
 
 use std::collections::HashMap;
 use std::time::Duration;
@@ -25,7 +31,6 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     keybd_event, VkKeyScanW, KEYEVENTF_KEYUP, VK_BACK, VK_CONTROL, VK_DELETE, VK_ESCAPE, VK_F1,
     VK_MENU, VK_RETURN, VK_SHIFT, VK_SPACE, VK_TAB,
 };
-use windows::Win32::UI::WindowsAndMessaging::SetForegroundWindow;
 
 /// 命名属性 put 的固定 dispid。
 const DISPID_PROPERTYPUT: i32 = -3;
@@ -43,6 +48,8 @@ enum Val {
 
 /// 取 VARIANT 的公共数据区。rustc 1.99 起禁止对 union 里的 `ManuallyDrop`
 /// 字段做自动 Deref/DerefMut（`v.Anonymous.Anonymous.vt` 直接报错），必须显式 `*`。
+/// 所以这里不能听 clippy 的「auto-deref」建议，去掉 `*` 会编译不过。
+#[allow(clippy::explicit_auto_deref)]
 unsafe fn inner_mut(v: &mut VARIANT) -> &mut VARIANT_0_0 {
     &mut *v.Anonymous.Anonymous
 }
@@ -447,13 +454,17 @@ fn has_cjk(s: &str) -> bool {
     s.chars().any(|c| (c as u32) >= 0x4E00 && (c as u32) <= 0x9FFF)
 }
 
-/// 直接把标题段落的样式引用成 WPS/Word 的「标题 1 / 标题 2」。
+/// 套标题样式：先按用户给的快捷键（「功能」里那两条），没生效再退回内置「标题 1 / 标题 2」。
 ///
-/// 为什么不发按键：实测发送组合键会改动文档本身（标题段落丢失、编号错乱），
-/// 因为 WPS 收到不认识的组合键时会把字符打进正文。设样式只改 pStyle，不动一个字。
+/// 用户把 WPS / Word 里的自定义样式绑到了那两个键上（比如 Alt+3 / Alt+4），
+/// 得真把键按进 WPS / Word 才套得上；只按名字设样式会变成内置标题 1/2，跟用户配的对不上。
+/// 每段都验证：文字没被改脏、样式确实换了才算成；键没绑时会把字符打进正文 —— 立刻撤销，
+/// 再退回内置样式，绝不在文档里留脏字。
 pub fn apply_title_styles(
     doc_path: &str,
     titles: &std::collections::BTreeMap<String, u8>,
+    key_name: &str,
+    key_cert: &str,
 ) -> String {
     if titles.is_empty() {
         return String::new();
@@ -461,7 +472,7 @@ pub fn apply_title_styles(
     let r = unsafe {
         let hr = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
         let inited = hr.is_ok();
-        let out = styles_in_apartment(doc_path, titles);
+        let out = styles_in_apartment(doc_path, titles, key_name, key_cert);
         if inited {
             CoUninitialize();
         }
@@ -478,6 +489,8 @@ pub fn apply_title_styles(
 fn styles_in_apartment(
     doc_path: &str,
     titles: &std::collections::BTreeMap<String, u8>,
+    key_name: &str,
+    key_cert: &str,
 ) -> Result<usize, String> {
     let app = Disp::from_progid("kwps.application")
         .or_else(|_| Disp::from_progid("wps.application"))
@@ -486,6 +499,12 @@ fn styles_in_apartment(
     app.put("Visible", v_bool(true))?;
     let docs = app.get_disp("Documents")?;
     let doc = docs.call_disp("Open", vec![v_bstr(doc_path)])?;
+
+    // 发键得 WPS/Word 在前台：整份文档只抢一次，中途焦点丢了就不再发（都用内置样式）
+    focus_window(&app);
+    let mut can_send = foreground_is_office(&app);
+    // 哪一级的键试过一次没生效（没绑 / 按错）就不再对它发键，这一级后面直接走内置样式
+    let mut key_ok = [true, true];
 
     let paragraphs = doc.get_disp("Paragraphs")?;
     let count = paragraphs.get_i4("Count").unwrap_or(0);
@@ -508,7 +527,23 @@ fn styles_in_apartment(
         let Some(level) = titles.get(&norm) else {
             continue;
         };
-        let names: [&str; 3] = if *level <= 1 {
+        let lv = if *level <= 1 { 0usize } else { 1usize };
+
+        // ① 先按用户给的键：选中这一段 → 发组合键 → 确认样式真的换了
+        if can_send && key_ok[lv] {
+            let combo = if lv == 0 { key_name } else { key_cert };
+            if apply_by_hotkey(&app, &doc, &range, combo, text) {
+                hit += 1;
+                continue;
+            }
+            key_ok[lv] = false;
+            if !foreground_is_office(&app) {
+                can_send = false;
+            }
+        }
+
+        // ② 键没生效（没绑 / 键不对 / 没填）→ 退回内置「标题 1 / 标题 2」
+        let names: [&str; 3] = if lv == 0 {
             ["标题 1", "标题1", "Heading 1"]
         } else {
             ["标题 2", "标题2", "Heading 2"]
@@ -523,6 +558,102 @@ fn styles_in_apartment(
     doc.call("Save", Vec::new())?;
     doc.call("Close", vec![v_i4(0)])?;
     Ok(hit)
+}
+
+/// 一段标题当前的样式名（拿不到就 None，不同版本的 WPS/Word 属性名不一样）
+fn style_name(range: &Disp) -> Option<String> {
+    if let Ok(st) = range.get_disp("Style") {
+        if let Ok(n) = st.get_string("NameLocal") {
+            if !n.is_empty() {
+                return Some(n);
+            }
+        }
+        if let Ok(n) = st.get_string("Name") {
+            if !n.is_empty() {
+                return Some(n);
+            }
+        }
+    }
+    match range.get("Style") {
+        Ok(Val::Str(s)) if !s.is_empty() => Some(s),
+        _ => None,
+    }
+}
+
+/// WPS / Word 的主窗口句柄
+fn office_hwnd(app: &Disp) -> Option<HWND> {
+    let h = app
+        .get_i4("Hwnd")
+        .or_else(|_| app.get_disp("ActiveWindow").and_then(|w| w.get_i4("Hwnd")))
+        .unwrap_or(0);
+    if h == 0 {
+        None
+    } else {
+        Some(HWND(h as *mut core::ffi::c_void))
+    }
+}
+
+/// 当前前台是不是 WPS / Word（发键之前必须确认，不然会打到别的窗口里）
+fn foreground_is_office(app: &Disp) -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{GetAncestor, GetForegroundWindow, GA_ROOT};
+    let Some(h) = office_hwnd(app) else {
+        return false;
+    };
+    unsafe {
+        let fg = GetForegroundWindow();
+        if fg == h {
+            return true;
+        }
+        let a = GetAncestor(fg, GA_ROOT);
+        let b = GetAncestor(h, GA_ROOT);
+        a == b || a == h
+    }
+}
+
+/// 用用户给的快捷键给这一段套样式；成了返回 true。
+/// 键没绑 / 焦点不在 Office / 发出去没反应都返回 false（交给调用方退回内置样式）。
+fn apply_by_hotkey(app: &Disp, doc: &Disp, range: &Disp, combo: &str, orig_text: &str) -> bool {
+    let combo = combo.trim();
+    if combo.is_empty() {
+        return false;
+    }
+    let before = style_name(range);
+    if range.call("Select", Vec::new()).is_err() {
+        return false;
+    }
+    std::thread::sleep(Duration::from_millis(40));
+    if !foreground_is_office(app) {
+        return false;
+    }
+    if crate::wininput::send_combo(combo).is_err() {
+        return false;
+    }
+
+    // 等样式真的变过来：WPS 套完样式有时要过一会儿才反映到 COM 上，
+    // 死等 90ms 就判「没生效」会把本来成了的段落退回成内置标题（实测会）
+    let mut after = style_name(range);
+    let mut waited = 0u32;
+    while !style_changed(&before, &after) && waited < 400 {
+        std::thread::sleep(Duration::from_millis(30));
+        waited += 30;
+        after = style_name(range);
+    }
+
+    // 键在 Office 里没绑：字符会被打进正文 —— 立刻撤销，别留脏字
+    let now = range.get_string("Text").unwrap_or_default();
+    if now.trim().trim_end_matches('\r') != orig_text {
+        let _ = doc.call("Undo", vec![v_i4(1)]);
+        return false;
+    }
+    style_changed(&before, &after)
+}
+
+fn style_changed(before: &Option<String>, after: &Option<String>) -> bool {
+    match (before, after) {
+        (Some(b), Some(a)) => !a.is_empty() && a != b,
+        (None, Some(a)) => !a.is_empty(),
+        _ => false,
+    }
 }
 
 /// 打开文档，逐段选中标题，发送用户绑定的组合键（原版做法）
@@ -670,7 +801,13 @@ mod live {
         map.insert("身份证".to_string(), 2u8);
 
         let t0 = std::time::Instant::now();
-        let note = apply_title_styles(&p.to_string_lossy(), &map);
+        let def = crate::settings::Settings::default();
+        let note = apply_title_styles(
+            &p.to_string_lossy(),
+            &map,
+            &def.title_key_name,
+            &def.title_key_cert,
+        );
         println!("耗时 {:?}，返回：{note:?}", t0.elapsed());
         assert!(note.is_empty(), "套样式失败：{note}");
 
@@ -687,6 +824,34 @@ mod live {
                 .map(|(i, _)| &x[i..(i + 34).min(x.len())])
                 .collect::<Vec<_>>()
         );
+    }
+
+    /// 真机确认：按给定的快捷键套出来的样式，是不是那把键在 WPS 里绑的那个。
+    /// 跑：`cargo test live_hotkey -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn live_hotkey() {
+        let dir = std::env::temp_dir().join("zj-live");
+        let _ = std::fs::create_dir_all(&dir);
+        let p = dir.join("live-hotkey.docx");
+
+        let mut doc = crate::docx_min::DocBuilder::new();
+        doc.heading("张三", 1);
+        doc.heading("身份证", 2);
+        doc.save(&p).unwrap();
+
+        let mut map = std::collections::BTreeMap::new();
+        map.insert("张三".to_string(), 1u8);
+        map.insert("身份证".to_string(), 2u8);
+
+        let note = apply_title_styles(&p.to_string_lossy(), &map, "alt+3", "alt+4");
+        println!("返回：{note:?}");
+        for (s, t) in xml_paras(&p) {
+            if !t.is_empty() {
+                println!("  pStyle={s:<12} {t}");
+            }
+        }
+        println!("原文：{}", xml_flat_text(&p));
     }
 
     // ------------------------------------------------------------ 标题体检
@@ -811,9 +976,9 @@ mod live {
 
         // 三种典型情况：正反面并排、只有一组、两组显示同一个证件名
         let people: [(&str, &str, &[&str]); 3] = [
-            ("张三", "110101199003070003", &["身份证正面", "身份证背面", "学历"]),
-            ("李四", "310104198807150000", &["学历"]),
-            ("王五", "130102199505200007", &["保安员证+资格证", "保安员证+等级证"]),
+            ("张三", "110101199003074258", &["身份证正面", "身份证背面", "学历"]),
+            ("李四", "310104198807152647", &["学历"]),
+            ("王五", "130102199505203312", &["保安员证+资格证", "保安员证+等级证"]),
         ];
         for (name, id, types) in people {
             let d = root.join(format!("{name}+{id}"));
@@ -868,7 +1033,13 @@ mod live {
         }
 
         let t0 = std::time::Instant::now();
-        let note = apply_title_styles(&out.to_string_lossy(), &res.titles);
+        let def = crate::settings::Settings::default();
+        let note = apply_title_styles(
+            &out.to_string_lossy(),
+            &res.titles,
+            &def.title_key_name,
+            &def.title_key_cert,
+        );
         println!("\n套样式耗时 {:?}，返回：{note:?}", t0.elapsed());
 
         let rows = unsafe {

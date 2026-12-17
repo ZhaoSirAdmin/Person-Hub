@@ -8,7 +8,9 @@
 //! 与原程序的差异（有意的）：
 //! - 人员用「姓名+身份证号」文件夹，证件按「解析出的类型」精确匹配，不靠文件名 contains 模糊找
 //! - 只有正面没有背面时，仍然把正面放进文档（原版会整条丢掉），缺失交给「检查缺失」提示
-//! - 不调用 WPS/Word 套样式：样式直接写进 docx（居中、宋体、加粗、无边框），不依赖本机装没装 Office
+//! - 标题样式先用自造样式写进 docx（居中、宋体、加粗、无边框，不依赖本机装没装 Office）；
+//!   生成后若开了「启用快捷键绑定」，再由 com::apply_title_styles 按用户给的键套成
+//!   WPS / Word 里绑好的样式（键没生效才退回内置「标题 1 / 标题 2」）
 
 use crate::error::{AppError, AppResult};
 use crate::paths::sub_dir;
@@ -299,15 +301,38 @@ pub fn bootstrap(app: &tauri::AppHandle, root: &str) -> AppResult<Bootstrap> {
     })
 }
 
+/// 按 dirs 给的先后把人挑出来：dirs 为空 = 全部（保持扫描顺序）。
+///
+/// 手动输入姓名时，前端按输入顺序把文件夹名传进 dirs——生成的 Word 里人名顺序
+/// 必须跟用户输入一致（第一行的人排第 1），不能按扫描/姓名重排。
+/// 同名目录只取第一次出现；dirs 里名单上没有的名字直接跳过。
+pub fn pick_in_order<'a>(
+    persons: &'a [crate::model::Person],
+    dirs: &[String],
+) -> Vec<&'a crate::model::Person> {
+    if dirs.is_empty() {
+        return persons.iter().collect();
+    }
+    let by_name: std::collections::HashMap<&str, &crate::model::Person> =
+        persons.iter().map(|p| (p.dir_name.as_str(), p)).collect();
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::with_capacity(dirs.len());
+    for d in dirs {
+        if let Some(p) = by_name.get(d.as_str()) {
+            if seen.insert(p.dir_name.as_str()) {
+                out.push(*p);
+            }
+        }
+    }
+    out
+}
+
 // ---------------------------------------------------------------- 缺失检查
 
 pub fn missing(root: &Path, dirs: &[String], types: &[String]) -> AppResult<Vec<MissingRow>> {
     let rep = scan::scan(root)?;
     let mut out = Vec::new();
-    for p in rep.persons.iter() {
-        if !dirs.is_empty() && !dirs.iter().any(|d| d == &p.dir_name) {
-            continue;
-        }
+    for p in pick_in_order(&rep.persons, dirs) {
         // 带序号的（档案里有「学历1.png」）也算有这个证件，别报「缺学历」
         let missing: Vec<String> = types
             .iter()
@@ -403,12 +428,26 @@ fn image_cell(
     max_h: f64,
     upscale: bool,
 ) -> crate::docx_min::Cell {
+    use std::io::Cursor;
+
     let name = path
         .file_name()
         .map(|s| s.to_string_lossy().to_string())
         .unwrap_or_default();
 
-    let (px_w, px_h) = match image::image_dimensions(path) {
+    let bytes = match std::fs::read(path) {
+        Ok(b) => b,
+        Err(_) => return crate::docx_min::Cell::Text(format!("（图片无法读取：{name}）")),
+    };
+    // 按文件内容（魔数）认格式，不信扩展名 —— 名单里真有把 JPEG 存成 .png、
+    // 把 PNG 存成 .jpg 的图；按扩展名去解会直接判「图片无法读取」
+    let fmt = match image::guess_format(&bytes) {
+        Ok(f) => f,
+        Err(_) => return crate::docx_min::Cell::Text(format!("（图片无法读取：{name}）")),
+    };
+    let (px_w, px_h) = match image::ImageReader::with_format(Cursor::new(&bytes), fmt)
+        .into_dimensions()
+    {
         Ok(d) => d,
         Err(_) => return crate::docx_min::Cell::Text(format!("（图片无法读取：{name}）")),
     };
@@ -426,33 +465,27 @@ fn image_cell(
     w_in *= scale;
     h_in *= scale;
 
-    let ext = path
-        .extension()
-        .map(|e| e.to_string_lossy().to_lowercase())
-        .unwrap_or_default();
-
-    if ext == "png" || ext == "jpg" || ext == "jpeg" {
-        let bytes = match std::fs::read(path) {
-            Ok(b) => b,
-            Err(_) => return crate::docx_min::Cell::Text(format!("（图片无法读取：{name}）")),
-        };
-        let norm: &'static str = if ext == "png" { "png" } else { "jpeg" };
-        crate::docx_min::Cell::Image {
+    match fmt {
+        // Word 直接认 png / jpeg：原样塞进去；扩展名按真实格式写，不然 Word 也认不出
+        image::ImageFormat::Png => crate::docx_min::Cell::Image {
             bytes,
-            ext: norm,
+            ext: "png",
             name,
             w_in,
             h_in,
-        }
-    } else {
+        },
+        image::ImageFormat::Jpeg => crate::docx_min::Cell::Image {
+            bytes,
+            ext: "jpeg",
+            name,
+            w_in,
+            h_in,
+        },
         // webp / bmp → png（Word 认不全这些）
-        match image::open(path) {
+        _ => match image::load_from_memory_with_format(&bytes, fmt) {
             Ok(img) => {
                 let mut buf: Vec<u8> = Vec::new();
-                match img.write_to(
-                    &mut std::io::Cursor::new(&mut buf),
-                    image::ImageFormat::Png,
-                ) {
+                match img.write_to(&mut Cursor::new(&mut buf), image::ImageFormat::Png) {
                     Ok(_) => crate::docx_min::Cell::Image {
                         bytes: buf,
                         ext: "png",
@@ -464,7 +497,7 @@ fn image_cell(
                 }
             }
             Err(_) => crate::docx_min::Cell::Text(format!("（图片无法读取：{name}）")),
-        }
+        },
     }
 }
 
@@ -594,14 +627,12 @@ pub fn build_docx(
     let mut titles: std::collections::BTreeMap<String, u8> = std::collections::BTreeMap::new();
     let mut doc = crate::docx_min::DocBuilder::new();
     let mut images = 0usize;
+    let mut broken_images = 0usize;
     let mut people = 0usize;
     let mut skipped: Vec<String> = Vec::new();
 
-    let selected: Vec<&crate::model::Person> = rep
-        .persons
-        .iter()
-        .filter(|p| dirs.is_empty() || dirs.iter().any(|d| d == &p.dir_name))
-        .collect();
+    // 严格按传入的 dirs 顺序（手动输入姓名的先后），不是扫描/姓名的顺序
+    let selected = pick_in_order(&rep.persons, dirs);
 
     /// 一次最多拼这么多人：每张图都要进内存。
     /// 500 是按「一人 2~3 张、单张 1MB 上下」估的上限（峰值约 1G）；
@@ -657,7 +688,13 @@ pub fn build_docx(
                         .iter()
                         .map(|c| image_cell(Path::new(&c.path), max_w, 8.0, opts.fill_cell))
                         .collect();
-                    images += cs.len();
+                    // 统计真正嵌进文档的图片，读取失败后变成文字占位的不能算「已生成图片」
+                    let good = cs
+                        .iter()
+                        .filter(|c| matches!(c, crate::docx_min::Cell::Image { .. }))
+                        .count();
+                    images += good;
+                    broken_images += cs.len() - good;
                     if row {
                         doc.table_row(cs, &opts.align);
                     } else {
@@ -670,12 +707,19 @@ pub fn build_docx(
     }
 
     if images == 0 {
-        return Err(AppError::BadData(
-            "这些人一个证件都没匹配到，换个证件类型或检查名单目录".into(),
-        ));
+        let msg = if broken_images > 0 {
+            "匹配到的证件图片都读取失败，请检查图片文件是否损坏".into()
+        } else {
+            "这些人一个证件都没匹配到，换个证件类型或检查名单目录".into()
+        };
+        return Err(AppError::BadData(msg));
     }
 
-    let note = String::new();
+    let note = if broken_images > 0 {
+        format!("有 {broken_images} 张图片读取失败，文档里已标出文件名")
+    } else {
+        String::new()
+    };
     doc.save(out)
         .map_err(|e| AppError::Other(format!("写 docx 失败：{e}")))?;
 
@@ -725,6 +769,33 @@ pub fn generate(
     opts: &GenOpts,
     out_dir: Option<&Path>,
 ) -> AppResult<GenResult> {
+    generate_impl(app, root, dirs, types, rules, opts, out_dir, true)
+}
+
+/// 局域网网页只生成文件：不能在主机上聚焦 WPS / Word、模拟键盘。
+pub fn generate_shared(
+    app: &tauri::AppHandle,
+    root: &Path,
+    dirs: &[String],
+    types: &[String],
+    rules: &[MappingRule],
+    opts: &GenOpts,
+    out_dir: Option<&Path>,
+) -> AppResult<GenResult> {
+    generate_impl(app, root, dirs, types, rules, opts, out_dir, false)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn generate_impl(
+    app: &tauri::AppHandle,
+    root: &Path,
+    dirs: &[String],
+    types: &[String],
+    rules: &[MappingRule],
+    opts: &GenOpts,
+    out_dir: Option<&Path>,
+    apply_title_hotkeys: bool,
+) -> AppResult<GenResult> {
     // 设置里指定了保存位置就用它（不存在就建），没指定就用 data/export
     let export = match out_dir {
         Some(p) if !p.as_os_str().is_empty() => {
@@ -764,13 +835,17 @@ pub fn generate(
             hide_name: opts.hide_name,
         },
     );
-    // 套标题样式：打开文档，把标题段落引用成「标题 1 / 标题 2」，
-    // 编号和字体都跟着你在 WPS 里配的那套样式走（只改样式，不动文字）
+    // 套标题样式：把标题段落按用户在「功能」里给的快捷键套样式（键没绑才退回内置标题 1/2）
     #[cfg(windows)]
     {
         let st = crate::settings::load(app).unwrap_or_default();
-        if st.hotkey_bind && !opts2.no_outline && !result.titles.is_empty() {
-            let note = crate::com::apply_title_styles(&result.path, &result.titles);
+        if apply_title_hotkeys && st.hotkey_bind && !opts2.no_outline && !result.titles.is_empty() {
+            let note = crate::com::apply_title_styles(
+                &result.path,
+                &result.titles,
+                &st.title_key_name,
+                &st.title_key_cert,
+            );
             if !note.is_empty() {
                 result.note = if result.note.is_empty() {
                     note

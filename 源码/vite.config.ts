@@ -14,12 +14,14 @@ export default defineConfig({
   build: {
     target: 'chrome105',
     rollupOptions: {
-      // 四个入口：主窗 + 录入小窗 + 对话框窗 + 设置窗
+      // 六个入口：主窗 + 录入小窗 + 对话框窗 + 设置窗 + 两个工具小窗
       input: {
         main: 'index.html',
         mini: 'mini.html',
         dialog: 'dialog.html',
         settings: 'settings.html',
+        tools: 'tools.html',
+        compare: 'compare.html',
       },
     },
   },

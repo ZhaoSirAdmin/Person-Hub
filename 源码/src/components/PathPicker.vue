@@ -4,6 +4,7 @@ import { open } from '@tauri-apps/plugin-dialog'
 import Icon from './Icon.vue'
 import { isTauri } from '../api/client'
 import { checkPath } from '../api/sys'
+import { classifyDrop, dirOf } from '../lib/drop'
 
 const props = withDefaults(
   defineProps<{
@@ -24,11 +25,6 @@ const emit = defineEmits<{
   /** 拖进来的文件（acceptFiles 时才有） */
   files: [string[]]
 }>()
-
-function dirOf(p: string) {
-  const i = Math.max(p.lastIndexOf('\\'), p.lastIndexOf('/'))
-  return i > 0 ? p.slice(0, i) : p
-}
 
 const dragging = ref(false)
 const rootEl = ref<HTMLElement | null>(null)
@@ -65,9 +61,10 @@ async function accept(path: string) {
   }
   if (props.acceptFiles && !r.isDir) {
     err.value = ''
-    emit('files', [path])
+    // 先 picked 再 files：主界面的 onSrc 会把 srcFiles 清空，顺序反了「只处理这几张」就没了
     emit('update:modelValue', dirOf(path))
     emit('picked', dirOf(path))
+    emit('files', [path])
     return
   }
   if (props.kind === 'file' && r.isDir) {
@@ -120,26 +117,43 @@ onMounted(async () => {
         if (!hit(p.position)) return
         const paths = p.paths ?? []
         if (!paths.length) return
-        if (props.acceptFiles) {
-          // 有文件就按「只处理这些文件」走，目录才当目录
-          const files = paths.filter((x) => !/[/\\]$/.test(x))
-          if (files.length) {
-            dragging.value = false
-            err.value = ''
-            emit('files', files)
-            emit('update:modelValue', dirOf(files[0]))
-            emit('picked', dirOf(files[0]))
-            return
-          }
-        }
-        if (paths.length > 1) err.value = `已忽略其余 ${paths.length - 1} 个`
-        void accept(paths[0])
+        void handleDrop(paths)
       }
     })
   } catch {
     // 浏览器预览里没有拖放事件，不提示
   }
 })
+
+/**
+ * 松手：可能是文件夹，也可能是一堆散图（acceptFiles 时两种都收）。
+ *
+ * 以前靠「路径末尾有没有 / 或 \」判断是不是目录，但 Tauri 拖放给的目录路径**不带**尾斜杠，
+ * 结果文件夹被当成文件 → 取成它的上一级目录（拖 D:\Desktop\2026-12-14 09-26-51 变成 D:\Desktop）。
+ * 现在挨个问后端确认类型，目录就用目录自己的路径。
+ */
+async function handleDrop(paths: string[]) {
+  if (props.acceptFiles) {
+    const { dirs, files } = await classifyDrop(paths)
+    // 只拖了散图：按「只处理这几张」走，源目录取它们所在的文件夹
+    if (files.length && !dirs.length) {
+      err.value = ''
+      // 先 picked 再 files（见 accept 里的说明）
+      emit('update:modelValue', dirOf(files[0]))
+      emit('picked', dirOf(files[0]))
+      emit('files', files)
+      return
+    }
+    // 拖的是文件夹（夹带文件也以文件夹为准）：用文件夹自己的路径
+    if (dirs.length) {
+      err.value = dirs.length > 1 ? `已忽略其余 ${dirs.length - 1} 个` : ''
+      void accept(dirs[0])
+      return
+    }
+  }
+  if (paths.length > 1) err.value = `已忽略其余 ${paths.length - 1} 个`
+  void accept(paths[0])
+}
 onUnmounted(() => un?.())
 </script>
 

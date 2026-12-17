@@ -143,7 +143,7 @@ pub fn scan(root: &Path) -> AppResult<ScanReport> {
             by_id.entry(p.id_card.clone()).or_default().push(i);
         }
     }
-    for (_, idxs) in by_id.iter() {
+    for idxs in by_id.values() {
         if idxs.len() > 1 {
             for i in idxs {
                 if !persons[*i].issues.iter().any(|s| s.contains("重复")) {

@@ -13,16 +13,16 @@ fn tmp(name: &str) -> PathBuf {
 
 #[test]
 fn id_card_validation() {
-    assert!(crate::util::id_card_ok("110101199003070003"));
-    assert!(!crate::util::id_card_ok("110101199003070001"));
+    assert!(crate::util::id_card_ok("110101199003074258"));
+    assert!(!crate::util::id_card_ok("110101199003074251"));
     assert!(!crate::util::id_card_ok("123"));
-    assert!(crate::util::id_card_ok("110101900307000"));
+    assert!(crate::util::id_card_ok("110101900307425"));
 }
 
 #[test]
 fn scan_parses_structure() {
     let root = tmp("scan");
-    let id = "110101199003070003";
+    let id = "110101199003074258";
     let dir = root.join(format!("张三+{id}"));
     std::fs::create_dir(&dir).unwrap();
     std::fs::write(dir.join(format!("张三+{id}-身份证正面.png")), b"x").unwrap();
@@ -42,7 +42,7 @@ fn scan_parses_structure() {
 #[test]
 fn scan_flags_bad_folder_name() {
     let root = tmp("scan-bad");
-    let id = "110101199003070003";
+    let id = "110101199003074258";
     let dir = root.join(format!("张三＋{id}")); // 全角＋
     std::fs::create_dir(&dir).unwrap();
     std::fs::write(dir.join(format!("张三+{id}-身份证正面.png")), b"x").unwrap();
@@ -57,14 +57,14 @@ fn scan_flags_bad_folder_name() {
 #[test]
 fn update_person_renames_folder_and_certs() {
     let root = tmp("person");
-    let id = "110101199003070003";
+    let id = "110101199003074258";
     let old = format!("张三+{id}");
     let dir = root.join(&old);
     std::fs::create_dir(&dir).unwrap();
     std::fs::write(dir.join(format!("{old}-身份证正面.png")), b"x").unwrap();
     std::fs::write(dir.join(format!("{old}-身份证背面.png")), b"x").unwrap();
 
-    let new_id = "310104198807150000";
+    let new_id = "310104198807152647";
     let r = crate::person::update(&root, &old, "李四", new_id).unwrap();
     assert_eq!(r.renamed_files, 2);
     assert_eq!(r.new_dir_name, format!("李四+{new_id}"));
@@ -78,8 +78,8 @@ fn update_person_renames_folder_and_certs() {
 #[test]
 fn update_person_rejects_duplicate_target() {
     let root = tmp("person-dup");
-    let a = "110101199003070003";
-    let b = "310104198807150000";
+    let a = "110101199003074258";
+    let b = "310104198807152647";
     std::fs::create_dir(root.join(format!("张三+{a}"))).unwrap();
     std::fs::create_dir(root.join(format!("李四+{b}"))).unwrap();
     let err = crate::person::update(&root, &format!("张三+{a}"), "李四", b).unwrap_err();
@@ -89,7 +89,7 @@ fn update_person_rejects_duplicate_target() {
 #[test]
 fn cert_add_and_rename() {
     let root = tmp("cert");
-    let id = "110101199003070003";
+    let id = "110101199003074258";
     let person = format!("张三+{id}");
     let dir = root.join(&person);
     std::fs::create_dir(&dir).unwrap();
@@ -114,7 +114,7 @@ fn cert_add_and_rename() {
 #[test]
 fn normalize_plan_and_apply() {
     let root = tmp("norm");
-    let id = "110101199003070003";
+    let id = "110101199003074258";
     let bad_dir = root.join(format!("张三＋{id}"));
     std::fs::create_dir(&bad_dir).unwrap();
     // 文件用的是半角＋前缀 + 大写扩展名，两处都不规范
@@ -148,7 +148,7 @@ fn excel_parse_reads_header_and_rows() {
     let wbrels = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/sharedStrings" Target="sharedStrings.xml"/></Relationships>"#;
     let sst = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" count="4" uniqueCount="4"><si><t>姓名</t></si><si><t>身份证号</t></si><si><t>张三</t></si><si><t>110101199003070003</t></si></sst>"#;
+<sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" count="4" uniqueCount="4"><si><t>姓名</t></si><si><t>身份证号</t></si><si><t>张三</t></si><si><t>110101199003074258</t></si></sst>"#;
     let sheet = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1" t="s"><v>1</v></c></row><row r="2"><c r="A2" t="s"><v>2</v></c><c r="B2" t="s"><v>3</v></c></row></sheetData></worksheet>"#;
 
@@ -173,14 +173,14 @@ fn excel_parse_reads_header_and_rows() {
     let rows = crate::excel::parse(&path).unwrap();
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].name, "张三");
-    assert_eq!(rows[0].id_card, "110101199003070003");
+    assert_eq!(rows[0].id_card, "110101199003074258");
     assert!(rows[0].error.is_empty(), "{}", rows[0].error);
 }
 
 #[test]
 fn cardgen_builds_word_with_images() {
     let root = tmp("cardgen");
-    let id = "110101199003070003";
+    let id = "110101199003074258";
     let dir = root.join(format!("张三+{id}"));
     std::fs::create_dir(&dir).unwrap();
     for (t, c) in [
@@ -255,7 +255,7 @@ fn cardgen_builds_word_with_images() {
 #[test]
 fn cardgen_accepts_numbered_cert_files() {
     let root = tmp("cardgen-numbered");
-    let id = "110101199003070003";
+    let id = "110101199003074258";
     let dir = root.join(format!("张三+{id}"));
     std::fs::create_dir(&dir).unwrap();
     for n in [10u32, 2, 1] {
@@ -288,8 +288,8 @@ fn cardgen_accepts_numbered_cert_files() {
 #[test]
 fn cardgen_no_outline_and_tiny_gap() {
     let root = tmp("cardgen-outline");
-    let a = "110101199003070003";
-    let b = "310104198807150000";
+    let a = "110101199003074258";
+    let b = "310104198807152647";
     for (n, id) in [("张三", a), ("李四", b)] {
         let d = root.join(format!("{n}+{id}"));
         std::fs::create_dir(&d).unwrap();
@@ -374,8 +374,8 @@ fn cardgen_no_outline_and_tiny_gap() {
 #[test]
 fn cardgen_skips_person_without_images() {
     let root = tmp("cardgen-empty");
-    let a = "110101199003070003";
-    let b = "310104198807150000";
+    let a = "110101199003074258";
+    let b = "310104198807152647";
     std::fs::create_dir(root.join(format!("张三+{a}"))).unwrap();
     let dir_b = root.join(format!("李四+{b}"));
     std::fs::create_dir(&dir_b).unwrap();
@@ -464,7 +464,7 @@ fn mk_png(path: &std::path::Path, w: u32, h: u32) {
 #[test]
 fn intake_reverse_matches_name_and_id() {
     let root = tmp("intake-rev");
-    let id = "110101199003070003";
+    let id = "110101199003074258";
     std::fs::create_dir(root.join(format!("张三+{id}"))).unwrap();
     let src = root.join("散图");
     mk_png(&src.join("张三-身份证正面.png"), 120, 80);
@@ -486,7 +486,7 @@ fn intake_reverse_matches_name_and_id() {
 #[test]
 fn intake_missing_person_dir_is_flagged() {
     let root = tmp("intake-needsdir");
-    let id = "110101199003070003";
+    let id = "110101199003074258";
     let dir = format!("张三+{id}");
     std::fs::create_dir(root.join(&dir)).unwrap();
     let src = root.join("散图");
@@ -530,12 +530,12 @@ fn intake_missing_person_dir_is_flagged() {
 #[test]
 fn intake_reverse_can_create_unknown_person() {
     let root = tmp("intake-newperson");
-    let known = "110101199003070003";
+    let known = "110101199003074258";
     std::fs::create_dir(root.join(format!("张三+{known}"))).unwrap();
     let src = root.join("散图");
     mk_png(&src.join("张三-身份证正面.png"), 120, 80);
     // 王五不在名单里，但文件名给了姓名 + 合法身份证号
-    let wid = "130102199505200007";
+    let wid = "130102199505203312";
     mk_png(&src.join(format!("王五+{wid}-劳动合同.png")), 120, 80);
     // 只有姓名、没有号：还是对不上，不能瞎建
     mk_png(&src.join("赵六-学历.png"), 120, 80);
@@ -577,8 +577,8 @@ fn intake_reverse_can_create_unknown_person() {
 #[test]
 fn intake_sequence_and_apply() {
     let root = tmp("intake-seq");
-    let a = format!("张三+{}", "110101199003070003");
-    let b = format!("李四+{}", "310104198807150000");
+    let a = format!("张三+{}", "110101199003074258");
+    let b = format!("李四+{}", "310104198807152647");
     std::fs::create_dir(root.join(&a)).unwrap();
     std::fs::create_dir(root.join(&b)).unwrap();
     let src = root.join("拍照");
@@ -628,8 +628,8 @@ fn intake_sequence_and_apply() {
 #[test]
 fn intake_manual_people_and_conflict_strategies() {
     let root = tmp("intake-manual");
-    let a = format!("张三+{}", "110101199003070003");
-    let newbie = format!("王五+{}", "44030119950505000X");
+    let a = format!("张三+{}", "110101199003074258");
+    let newbie = format!("王五+{}", "440301199505051234");
     let src = root.join("拍照");
     for i in 1..=2 {
         mk_png(&src.join(format!("IMG_{i}.png")), 100, 70);
@@ -638,7 +638,7 @@ fn intake_manual_people_and_conflict_strategies() {
 
     // 只贴一个人：两张图都该归到「王五+…」，而这个人名单目录里还没有
     let plan =
-        crate::intake::plan_sequence(&root, &root, &src, &[], &types, &[newbie.clone()], "", &[]).unwrap();
+        crate::intake::plan_sequence(&root, &root, &src, &[], &types, std::slice::from_ref(&newbie), "", &[]).unwrap();
     let items: Vec<_> = plan.iter().filter(|i| !i.person_dir.is_empty()).cloned().collect();
     assert_eq!(items.len(), 2);
     assert_eq!(items[0].person_dir, newbie);
@@ -659,7 +659,7 @@ fn intake_manual_people_and_conflict_strategies() {
 
     // 再来一遍：跳过 / 覆盖 / 改名三条路
     let plan2 =
-        crate::intake::plan_sequence(&root, &root, &src, &[], &types, &[newbie.clone()], "", &[]).unwrap();
+        crate::intake::plan_sequence(&root, &root, &src, &[], &types, std::slice::from_ref(&newbie), "", &[]).unwrap();
     let items2: Vec<_> = plan2.iter().filter(|i| !i.person_dir.is_empty()).cloned().collect();
     assert!(items2.iter().all(|i| i.conflict), "两张图都应标冲突");
 
@@ -720,7 +720,7 @@ fn intake_manual_people_and_conflict_strategies() {
 #[test]
 fn cert_replace_keeps_extension_in_sync() {
     let root = tmp("cert-replace");
-    let id = "110101199003070003";
+    let id = "110101199003074258";
     let person = format!("张三+{id}");
     let dir = root.join(&person);
     std::fs::create_dir(&dir).unwrap();
@@ -742,7 +742,7 @@ fn cert_replace_keeps_extension_in_sync() {
 #[test]
 fn intake_reverse_defaults_type_to_other() {
     let root = tmp("intake-default");
-    let id = "110101199003070003";
+    let id = "110101199003074258";
     std::fs::create_dir(root.join(format!("张三+{id}"))).unwrap();
     let src = root.join("散图");
     mk_png(&src.join("张三.png"), 100, 70);
@@ -771,4 +771,282 @@ fn person_template_matches_importer() {
     assert!(out.is_file(), "模板没生成");
     let rows = crate::excel::parse(&out).unwrap();
     assert!(rows.is_empty(), "模板里不该带人名，实际 {} 行", rows.len());
+}
+
+// ---------------------------------------------------------------- 路径穿越防线
+
+/// 网页端 / 异常前端传来的名字带 `..` 或分隔符时，一律不许碰文件
+#[test]
+fn rejects_path_traversal_names() {
+    let root = tmp("trav");
+    let id = "110101199003074258";
+    let person = format!("张三+{id}");
+    let dir = root.join(&person);
+    std::fs::create_dir(&dir).unwrap();
+    // 人员目录外面放一个「受害者」文件
+    let outside = root.join("outside.png");
+    std::fs::write(&outside, b"keep me").unwrap();
+
+    // 证件删除 / 改名 / 换图：文件名不许跳出人员目录
+    assert!(crate::cert::delete(&root, &person, "..\\outside.png").is_err());
+    assert!(crate::cert::rename(&root, &person, "..\\outside.png", "身份证正面").is_err());
+    assert!(crate::cert::replace(&root, &person, "..\\outside.png", outside.to_str().unwrap()).is_err());
+    assert!(outside.is_file(), "外面的文件不该被动过");
+
+    // 人员目录名同样不许跳出去
+    assert!(crate::person::delete(&root, "..\\..").is_err());
+    assert!(crate::person::person_dir(&root, "..").is_err());
+
+    // 材料归位：person_dir / target_name 带路径的要记失败，不能落盘
+    let items = vec![crate::intake::IntakeItem {
+        src: outside.to_string_lossy().to_string(),
+        file_name: "outside.png".into(),
+        person_dir: "..\\..\\逃逸".into(),
+        person_name: "逃逸".into(),
+        cert_type: "身份证正面".into(),
+        target_name: "x.png".into(),
+        conflict: false,
+        needs_dir: false,
+        new_person: false,
+        note: String::new(),
+    }];
+    let rep = crate::intake::apply(
+        &root,
+        &items,
+        &crate::intake::ApplyOpts {
+            move_file: false,
+            on_conflict: "skip".into(),
+            create_dirs: true,
+            dest_root: String::new(),
+        },
+    )
+    .unwrap();
+    assert_eq!(rep.done, 0);
+    assert!(!rep.failed.is_empty(), "越界的 person_dir 应该被拦下");
+    assert!(outside.is_file(), "源文件还在");
+}
+
+/// 同一类型不许因为扩展名不同出现两张（rename 时拦住）
+#[test]
+fn rename_rejects_same_type_other_ext() {
+    let root = tmp("dup-type");
+    let id = "110101199003074258";
+    let person = format!("张三+{id}");
+    let dir = root.join(&person);
+    std::fs::create_dir(&dir).unwrap();
+    std::fs::write(dir.join(format!("{person}-身份证正面.jpg")), b"a").unwrap();
+    std::fs::write(dir.join(format!("{person}-学历.png")), b"b").unwrap();
+
+    let err = crate::cert::rename(&root, &person, &format!("{person}-学历.png"), "身份证正面");
+    assert!(err.is_err(), "已经有 身份证正面.jpg，不该再出个 .png");
+}
+
+/// 填了命名格式却没写 {n}：要报错，别悄悄当成「没填」把全部图收进来
+#[test]
+fn intake_format_without_placeholder_errors() {
+    let root = tmp("fmt");
+    let id = "110101199003074258";
+    std::fs::create_dir_all(root.join(format!("张三+{id}"))).unwrap();
+    let src = root.join("src");
+    std::fs::create_dir_all(&src).unwrap();
+    mk_png(&src.join("图片 1.png"), 100, 70);
+    let types = vec!["身份证正面".to_string()];
+
+    let bad = crate::intake::plan_sequence(&root, &root, &src, &[], &types, &[], "图片", &[]);
+    assert!(bad.is_err(), "少了 {{n}} 应该报错，实际 {:?}", bad.map(|v| v.len()));
+
+    let ok = crate::intake::plan_sequence(&root, &root, &src, &[], &types, &[], "图片 {n}", &[]);
+    assert!(ok.is_ok(), "{:?}", ok.map(|v| v.len()));
+}
+
+/// 扩展名跟真实格式对不上（.jpg 其实是 PNG / .png 其实是 JPEG）也要正常塞进文档，
+/// 不能变成「（图片无法读取：…）」—— 名单里真有这种图（截图工具存错的）
+#[test]
+fn cardgen_reads_images_with_wrong_extension() {
+    let root = tmp("cardgen-ext");
+    let id = "110101199003074258";
+    let dir = root.join(format!("张三+{id}"));
+    std::fs::create_dir_all(&dir).unwrap();
+
+    // PNG 内容存成 .jpg
+    let png_bytes = {
+        let img = image::RgbImage::from_pixel(120, 80, image::Rgb([200u8, 210, 230]));
+        let mut b = Vec::new();
+        img.write_to(&mut std::io::Cursor::new(&mut b), image::ImageFormat::Png)
+            .unwrap();
+        b
+    };
+    std::fs::write(dir.join(format!("张三+{id}-身份证正面.jpg")), &png_bytes).unwrap();
+
+    // JPEG 内容存成 .png
+    let jpg_bytes = {
+        let img = image::RgbImage::from_pixel(140, 90, image::Rgb([180u8, 200, 220]));
+        let mut b: Vec<u8> = Vec::new();
+        img.write_to(&mut std::io::Cursor::new(&mut b), image::ImageFormat::Jpeg)
+            .unwrap();
+        b
+    };
+    std::fs::write(dir.join(format!("张三+{id}-身份证背面.png")), &jpg_bytes).unwrap();
+
+    let out = root.join("汇编.docx");
+    let types = vec!["身份证正面".to_string(), "身份证背面".to_string()];
+    let opts = crate::cardgen::GenOpts {
+        align: "center".into(),
+        page_break: false,
+        hide_name: false,
+        fill_cell: false,
+        no_outline: false,
+        gap_mode: String::new(),
+    };
+    let res = crate::cardgen::build_docx(&root, &[], &types, &[], &opts, &out).unwrap();
+    assert_eq!(res.images, 2, "两张图都该进文档");
+
+    let f = std::fs::File::open(&out).unwrap();
+    let mut z = zip::ZipArchive::new(f).unwrap();
+    let names: Vec<String> = (0..z.len())
+        .map(|i| z.by_index(i).unwrap().name().unwrap().to_string())
+        .collect();
+    // 媒体文件按真实格式命名：PNG 那张叫 .png，JPEG 那张叫 .jpeg
+    assert!(
+        names.iter().any(|n| n.starts_with("word/media/") && n.ends_with(".png")),
+        "{names:?}"
+    );
+    assert!(
+        names.iter().any(|n| n.starts_with("word/media/") && n.ends_with(".jpeg")),
+        "{names:?}"
+    );
+
+    let mut doc = String::new();
+    use std::io::Read;
+    z.by_name("word/document.xml")
+        .unwrap()
+        .read_to_string(&mut doc)
+        .unwrap();
+    assert!(!doc.contains("无法读取"), "不应出现读取失败占位：{}", &doc[..doc.len().min(800)]);
+    assert_eq!(doc.matches("<w:drawing>").count(), 2);
+}
+
+/// 生成顺序 = 传进来的 dirs 顺序（手动输入姓名的先后），不能按扫描/姓名重排
+#[test]
+fn cardgen_follows_input_person_order() {
+    let root = tmp("cardgen-order");
+    let png_bytes = {
+        let img = image::RgbImage::from_pixel(40, 30, image::Rgb([200u8, 210, 230]));
+        let mut b = Vec::new();
+        img.write_to(&mut std::io::Cursor::new(&mut b), image::ImageFormat::Png)
+            .unwrap();
+        b
+    };
+    let zhang = "张三+110101199003070003".to_string();
+    let li = "李四+310104198807150000".to_string();
+    for d in [&zhang, &li] {
+        std::fs::create_dir_all(root.join(d)).unwrap();
+        std::fs::write(root.join(d).join(format!("{d}-身份证正面.png")), &png_bytes).unwrap();
+    }
+    let types = vec!["身份证正面".to_string()];
+    let opts = crate::cardgen::GenOpts {
+        align: "center".into(),
+        page_break: true,
+        hide_name: false,
+        fill_cell: false,
+        no_outline: false,
+        gap_mode: String::new(),
+    };
+    let read_doc = |out: &std::path::Path| -> String {
+        use std::io::Read;
+        let f = std::fs::File::open(out).unwrap();
+        let mut z = zip::ZipArchive::new(f).unwrap();
+        let mut doc = String::new();
+        z.by_name("word/document.xml").unwrap().read_to_string(&mut doc).unwrap();
+        doc
+    };
+
+    // 输入顺序：张三、李四（拼音 李 < 张，扫描顺序会反过来）
+    let out1 = root.join("order1.docx");
+    let res1 = crate::cardgen::build_docx(&root, &[zhang.clone(), li.clone()], &types, &[], &opts, &out1)
+        .unwrap();
+    assert_eq!(res1.people, 2);
+    let d1 = read_doc(&out1);
+    assert!(
+        d1.find("张三").unwrap() < d1.find("李四").unwrap(),
+        "张三 应先于 李四 出现"
+    );
+
+    // 反过来输入：李四、张三
+    let out2 = root.join("order2.docx");
+    crate::cardgen::build_docx(&root, &[li.clone(), zhang.clone()], &types, &[], &opts, &out2).unwrap();
+    let d2 = read_doc(&out2);
+    assert!(
+        d2.find("李四").unwrap() < d2.find("张三").unwrap(),
+        "李四 应先于 张三 出现"
+    );
+
+    // 不在名单里的 dirs 跳过、重复只出一次
+    let rep = crate::scan::scan(&root).unwrap();
+    let picked = crate::cardgen::pick_in_order(
+        &rep.persons,
+        &[li.clone(), "查无此人+110101199003070003".into(), li.clone(), zhang.clone()],
+    );
+    let names: Vec<&str> = picked.iter().map(|p| p.name.as_str()).collect();
+    assert_eq!(names, vec!["李四", "张三"]);
+}
+
+/// 添加时同类型不同扩展名也要拦住：否则一个人会挂两张「身份证正面」，
+/// 列表和汇编按类型取只会取到其中一张，另一张就悄悄丢了。
+#[test]
+fn add_rejects_same_type_other_ext() {
+    let root = tmp("add-dup-type");
+    let id = "110101199003074258";
+    let person = format!("张三+{id}");
+    let dir = root.join(&person);
+    std::fs::create_dir(&dir).unwrap();
+    std::fs::write(dir.join(format!("{person}-身份证正面.jpg")), b"a").unwrap();
+
+    let src = root.join("src.png");
+    std::fs::write(&src, b"img").unwrap();
+
+    let err = crate::cert::add(&root, &person, "身份证正面", src.to_str().unwrap());
+    assert!(err.is_err(), "已经有 身份证正面.jpg，不该再添加 .png");
+    assert!(
+        !dir.join(format!("{person}-身份证正面.png")).exists(),
+        "被拒绝的添加不该落盘"
+    );
+
+    // 换个类型照常能加
+    let ok = crate::cert::add(&root, &person, "学历", src.to_str().unwrap()).unwrap();
+    assert_eq!(ok, format!("{person}-学历.png"));
+}
+
+/// 批量建人不能信前端传来的 error 字段：改过请求的人可以把它清空，
+/// 再塞进带路径的姓名或假身份证号。后端必须用真实姓名 / 号码重新校验一遍。
+#[test]
+fn batch_create_revalidates_rows() {
+    let root = tmp("batch-revalidate");
+    let rows = vec![
+        crate::model::ExcelRow {
+            row: 2,
+            name: "张三".into(),
+            id_card: "110101199003074258".into(),
+            error: String::new(),
+        },
+        crate::model::ExcelRow {
+            row: 3,
+            name: "..\\evil".into(),
+            id_card: "110101199003074258".into(),
+            error: String::new(), // 伪造：前端说这一行没问题
+        },
+        crate::model::ExcelRow {
+            row: 4,
+            name: "李四".into(),
+            id_card: "123".into(),
+            error: String::new(),
+        },
+    ];
+
+    let rep = crate::excel::batch_create(&root, &rows, false).unwrap();
+    assert_eq!(rep.created.len(), 1, "{:?}", rep);
+    assert_eq!(rep.failed.len(), 2, "非法行必须被后端拦下：{:?}", rep.failed);
+    assert!(root.join("张三+110101199003074258").is_dir());
+    // 名单目录外不能多出东西
+    assert!(!root.parent().unwrap().join("evil+110101199003074258").exists());
 }

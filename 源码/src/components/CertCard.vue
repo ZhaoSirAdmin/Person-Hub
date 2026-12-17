@@ -5,7 +5,7 @@ import type { Cert } from '../types'
 import { readImage } from '../api/sys'
 import { formatBytes } from '../lib/format'
 
-const props = defineProps<{ cert: Cert }>()
+const props = defineProps<{ cert: Cert; readonly?: boolean }>()
 const emit = defineEmits<{
   preview: [Cert]
   rename: [Cert]
@@ -57,13 +57,13 @@ watch(
         <button class="mini" title="查看大图" @click.stop="emit('preview', cert)">
           <Icon name="eye" :size="14" />
         </button>
-        <button class="mini" title="改类型" @click.stop="emit('rename', cert)">
+        <button class="mini" title="改类型" v-if="!readonly" @click.stop="emit('rename', cert)">
           <Icon name="pencil" :size="14" />
         </button>
-        <button class="mini" title="换图" @click.stop="emit('replace', cert)">
+        <button class="mini" title="换图" v-if="!readonly" @click.stop="emit('replace', cert)">
           <Icon name="image" :size="14" />
         </button>
-        <button class="mini danger" title="删除（进回收站）" @click.stop="emit('remove', cert)">
+        <button class="mini danger" title="删除（进回收站）" v-if="!readonly" @click.stop="emit('remove', cert)">
           <Icon name="trash" :size="14" />
         </button>
       </div>

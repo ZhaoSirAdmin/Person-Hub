@@ -1,11 +1,12 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import Icon from './Icon.vue'
 import PathPicker from './PathPicker.vue'
-import { errText } from '../api/client'
+import { errText, isTauri } from '../api/client'
 import { cardgenBootstrap } from '../api/cardgen'
 import { applyIntake, planReverse, planSequence } from '../api/intake'
 import { openDialog } from '../lib/dialog'
+import { classifyDrop, dirOf } from '../lib/drop'
 import type { CertType, IntakeItem, IntakeReport, Person, ToastItem } from '../types'
 
 const props = defineProps<{
@@ -24,7 +25,8 @@ const emit = defineEmits<{
   toast: [string, ToastItem['kind']]
   done: []
   'new-person': []
-  'dest-change': [string]
+  /** 去设置里改目标目录（参数 = 要翻到的设置分组） */
+  'open-settings': [string]
 }>()
 
 const srcDir = ref('')
@@ -40,7 +42,7 @@ const namingFormat = ref('')
 const srcFiles = ref<string[]>([])
 /** 高级选项（命名格式 / 执行方式）默认收起 */
 const advanced = ref(false)
-/** 目标目录：空 = 名单目录（原版在系统设置里配，这里就地可改） */
+/** 目标目录：只读显示。落到哪只认设置里的「材料归位目标目录」（空 = 名单目录），这里不给改 */
 const destDir = computed(() => (props.dest ?? '').trim())
 const destShown = computed(() => destDir.value || props.root)
 
@@ -144,6 +146,63 @@ function onFiles(list: string[]) {
   report.value = null
 }
 
+/** 照片分类 → 反向匹配：两步是连着做的，源文件夹不用重选，直接切过去 */
+function goReverse() {
+  setMode('reverse')
+}
+
+/** 切模式：源文件夹/散图留着（两步是连着做的），上一套计划作废 */
+function setMode(next: 'reverse' | 'sequence') {
+  if (mode.value === next) return
+  mode.value = next
+  // 换了模式，上一套计划就不作数了（列是按人的序号排的，反查是按文件认人）
+  plan.value = null
+  report.value = null
+}
+
+/**
+ * 左侧「功能模块」在照片分类 / 反向匹配之间切：面板是同一个组件、不会重新挂载，
+ * mode 只在初始化时读了一次 prop，所以这里得跟着 prop 走。
+ */
+watch(
+  () => props.initialMode,
+  (m) => {
+    if (m) setMode(m)
+  }
+)
+
+/* ------------------------------------------------------------------ 整个窗口都能接拖放
+ *
+ * 这个界面就一个能填的框（源文件夹；目标目录只读、只在设置里改），
+ * 所以拖到窗口任何地方都算「拖进源文件夹」。以前只有路径框本身能接，拖到别处一点反应都没有。
+ * 路径框上（.pp）照旧由 PathPicker 自己处理，这里不抢。
+ */
+const rootEl = ref<HTMLElement | null>(null)
+const dropHot = ref(false)
+let unDrop: (() => void) | undefined
+
+/** 落点只要在当前窗口里就算（压在某条路径框 `.pp` 上时让给它自己的 PathPicker，别抢两次） */
+function overPanel(pos?: { x: number; y: number }): boolean {
+  if (!pos) return false
+  const dpr = window.devicePixelRatio || 1
+  const el = document.elementFromPoint(pos.x / dpr, pos.y / dpr)
+  if (!el) return false
+  return !el.closest('.pp')
+}
+
+/** 拖进来的文件夹当「源文件夹」；拖的是散图就只处理这几张（跟拖到路径框里一个待遇） */
+async function dropToSrc(paths: string[]) {
+  const { dirs, files } = await classifyDrop(paths)
+  if (dirs.length) {
+    onSrc(dirs[0])
+    return
+  }
+  if (files.length) {
+    onSrc(dirOf(files[0]))
+    onFiles(files)
+  }
+}
+
 async function doPlan() {
   if (!props.root) {
     emit('toast', '先选名单目录', 'bad')
@@ -168,7 +227,6 @@ async function doPlan() {
       mode.value === 'reverse'
         ? await planReverse(
             props.root,
-            destDir.value,
             srcDir.value,
             defaultType.value.trim(),
             namingFormat.value.trim(),
@@ -176,7 +234,6 @@ async function doPlan() {
           )
         : await planSequence(
             props.root,
-            destDir.value,
             srcDir.value,
             dirs.value,
             checkedList.value,
@@ -269,7 +326,6 @@ async function doApply() {
       onConflict,
       // 手输清单里的人可能还没文件夹（换了目标目录时也可能一个都没建），执行时补建
       createDirs: createDirs || (mode.value === 'sequence' && peopleList.value.length > 0),
-      destRoot: destDir.value,
     })
     emit(
       'toast',
@@ -289,6 +345,31 @@ async function doApply() {
 }
 
 onMounted(async () => {
+  // 面板级拖放：拖到哪儿都算拖进源文件夹
+  if (isTauri()) {
+    try {
+      const { getCurrentWebview } = await import('@tauri-apps/api/webview')
+      unDrop = await getCurrentWebview().onDragDropEvent((e) => {
+        const p = e.payload
+        if (p.type === 'over' || p.type === 'enter') {
+          dropHot.value = overPanel(p.position)
+          return
+        }
+        if (p.type === 'leave') {
+          dropHot.value = false
+          return
+        }
+        if (p.type === 'drop') {
+          dropHot.value = false
+          if (!overPanel(p.position)) return
+          const paths = p.paths ?? []
+          if (paths.length) void dropToSrc(paths)
+        }
+      })
+    } catch {
+      /* 浏览器预览里没有拖放事件 */
+    }
+  }
   try {
     const b = await cardgenBootstrap(props.root)
     types.value = b.types
@@ -306,10 +387,14 @@ onMounted(async () => {
     await doPlan()
   }
 })
+
+onUnmounted(() => {
+  unDrop?.()
+})
 </script>
 
 <template>
-  <div class="intake">
+  <div class="intake" ref="rootEl" :class="{ 'drop-hot': dropHot }">
     <header class="ghead">
       <div class="t">
         <Icon name="folder" :size="15" />
@@ -319,6 +404,15 @@ onMounted(async () => {
         }}</span>
       </div>
       <div class="grow" />
+      <span v-if="!root" class="hint is-bad">还没选名单目录，点右上角关闭回人员列表选一个</span>
+      <button
+        v-if="mode === 'sequence'"
+        class="btn btn-sm btn-primary"
+        title="照片分完接着做反向匹配：按文件名把人认出来，放回各自的文件夹（源文件夹不用重选）"
+        @click="goReverse"
+      >
+        <Icon name="swap" :size="13" />反向匹配
+      </button>
       <button class="btn btn-sm" title="建一个新的「姓名+身份证号」文件夹" @click="emit('new-person')">
         <Icon name="plus" :size="13" />新建人员
       </button>
@@ -350,21 +444,22 @@ onMounted(async () => {
           <span class="plabel">目标目录</span>
           <div class="pctl">
             <div class="destrow">
-              <PathPicker
-                :model-value="destShown"
-                kind="dir"
-                placeholder="默认就是名单目录，也可以换一个"
-                @picked="emit('dest-change', $event)"
-              />
+              <!-- 只读：落到哪只认设置里的「材料归位目标目录」，这里不给改也不给拖 -->
+              <div class="ro" :title="destShown">
+                <Icon name="folder" :size="13" class="roico" />
+                <span class="ellipsis mono">{{ destShown || '还没选名单目录' }}</span>
+              </div>
               <button
-                v-if="destDir"
                 class="btn btn-sm btn-ghost"
-                title="改回名单目录"
-                @click="emit('dest-change', '')"
+                title="目标目录只能在设置里改"
+                @click="emit('open-settings', 'files')"
               >
-                用名单目录
+                <Icon name="gear" :size="12" />去设置里改
               </button>
             </div>
+            <p class="hint desthint">
+              {{ destDir ? '按设置里的目标目录' : '未单独设置，落到名单目录' }}；要换地方去「设置 → 文件与数据 → 材料归位目标目录」
+            </p>
           </div>
         </div>
       </div>
@@ -646,6 +741,10 @@ onMounted(async () => {
   flex-direction: column;
   background: var(--bg);
 }
+/* 拖拽悬停：整块面板亮个边，提示「松手就填到源文件夹」 */
+.intake.drop-hot {
+  box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--accent) 70%, transparent);
+}
 .ghead {
   flex: none;
   display: flex;
@@ -676,7 +775,7 @@ onMounted(async () => {
   padding: 8px var(--pad);
   border-bottom: 1px solid var(--border);
 }
-/* 两行路径：待匹配/源文件夹（可拖选）+ 目标目录（只读，就是名单目录）
+/* 两行路径：待匹配/源文件夹（可拖选）+ 目标目录（只读，只认设置里的「材料归位目标目录」）
    原版「反向匹配」「照片分类」都是这么摆的，目标目录明写出来，不用猜图放哪去了 */
 .paths {
   flex: 1;
@@ -732,6 +831,14 @@ onMounted(async () => {
 .destrow > :first-child {
   flex: 1;
   min-width: 0;
+}
+/* 只读的目标目录：路径太长时省略，别把右边的「去设置里改」挤掉 */
+.destrow .ro .ellipsis {
+  flex: 1;
+  min-width: 0;
+}
+.desthint {
+  margin: 4px 0 0;
 }
 .fmtrow {
   display: flex;

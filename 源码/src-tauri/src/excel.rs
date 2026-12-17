@@ -4,7 +4,8 @@ use crate::util::{validate_person, norm};
 use calamine::{open_workbook_auto, Data, Reader};
 use std::path::Path;
 
-fn cell_text(c: &Data) -> String {
+/// 单元格 → 文本。文件夹创建 / 目录树导入也用这个，别各写一份。
+pub fn cell_text(c: &Data) -> String {
     match c {
         Data::Float(f) => format!("{:.0}", f), // Excel 里身份证号常被存成数字
         Data::Int(i) => i.to_string(),
@@ -27,7 +28,7 @@ pub fn parse(path: &Path) -> AppResult<Vec<ExcelRow>> {
         return Err(AppError::BadData("表格里没有工作表".into()));
     }
 
-    /** 见过表头但没数据：要报「没数据」，别报「没找到表头」——不然用户以为格式错了 */
+    // 见过表头但没数据：要报「没数据」，别报「没找到表头」——不然用户以为格式错了
     let mut saw_header = false;
     for sheet in sheets.iter() {
         let range = match wb.worksheet_range(sheet) {
@@ -104,8 +105,10 @@ pub fn batch_create(
     let mut failed = Vec::new();
 
     for r in rows.iter() {
-        if !r.error.is_empty() {
-            failed.push(format!("第 {} 行 {}：{}", r.row, r.name, r.error));
+        // IPC 里的 error 只是前端预览文本，不能当校验结果信任：改过请求的人可以清空它，
+        // 再塞进带路径的姓名。落盘前必须用这一行的真实姓名、身份证号重新校验。
+        if let Err(e) = validate_person(&r.name, &r.id_card) {
+            failed.push(format!("第 {} 行 {}：{}", r.row, r.name, e));
             continue;
         }
         let dir_name = crate::util::join_person(&r.name, &r.id_card);

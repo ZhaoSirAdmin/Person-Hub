@@ -12,6 +12,24 @@ use std::path::Path;
 const EMU_PER_INCH: f64 = 914400.0;
 const TWIPS_PER_INCH: f64 = 1440.0;
 
+/// 图片 run 的字符属性：宋体小四黑色（跟 V1.0 一致，行内图片按这个字体算行高）
+const IMG_RPR: &str = "<w:rPr><w:rFonts w:ascii=\"宋体\" w:hAnsi=\"宋体\" w:eastAsia=\"宋体\"/>\
+<w:color w:val=\"000000\"/><w:sz w:val=\"28\"/><w:szCs w:val=\"28\"/></w:rPr>";
+
+/// 半值取偶（与 V1.0 imgmeta::round_half_even 相同；python-docx 算格宽用）
+fn round_half_even(x: f64) -> f64 {
+    if x.fract().abs() == 0.5 {
+        let f = x.floor();
+        if (f as i64) & 1 == 0 {
+            f
+        } else {
+            f + 1.0
+        }
+    } else {
+        x.round()
+    }
+}
+
 pub enum Cell {
     Image {
         bytes: Vec<u8>,
@@ -137,8 +155,12 @@ impl DocBuilder {
         self.table(cells, false, align);
     }
 
-    fn cell_xml(&mut self, cell: &Cell, width_twips: u32) -> String {
-        let inner = match cell {
+    fn cell_xml(&mut self, cell: &Cell, width_in: f64) -> String {
+        // 格宽照 V1.0（原《人员管理系统》）：先按 EMU 半偶取整写一条 tcW，再补一条
+        // 截断的 tcW；两条都和图片宽度对齐，WPS/Word 才不会在格子与图之间留缝
+        let trunc_tw = (width_in * TWIPS_PER_INCH) as i64;
+        let round_tw = round_half_even((width_in * EMU_PER_INCH) as i64 as f64 / 635.0) as i64;
+        match cell {
             Cell::Image {
                 bytes,
                 ext,
@@ -150,12 +172,15 @@ impl DocBuilder {
                 self.next_id += 1;
                 let part = format!("media/image{id}.{ext}");
                 self.media.push((part.clone(), bytes.clone()));
-                let cx = (w_in * EMU_PER_INCH).round() as i64;
-                let cy = (h_in * EMU_PER_INCH).round() as i64;
+                let cx = (*w_in * EMU_PER_INCH).round() as i64;
+                let cy = (*h_in * EMU_PER_INCH).round() as i64;
                 let prefix = self.rel_prefix;
                 format!(
-                    "<w:p><w:pPr><w:spacing w:before=\"0\" w:after=\"0\"/><w:jc w:val=\"center\"/></w:pPr>\
-                     <w:r><w:drawing><wp:inline distT=\"0\" distB=\"0\" distL=\"0\" distR=\"0\">\
+                    "<w:tc><w:tcPr><w:tcW w:type=\"dxa\" w:w=\"{round_tw}\"/>\
+                     <w:tcW w:w=\"{trunc_tw}\" w:type=\"dxa\"/><w:vAlign w:val=\"center\"/></w:tcPr>\
+                     <w:p><w:pPr><w:spacing w:before=\"0\" w:after=\"0\" w:line=\"240\" w:lineRule=\"auto\"/>\
+                     <w:jc w:val=\"center\"/></w:pPr>\
+                     <w:r>{IMG_RPR}<w:drawing><wp:inline distT=\"0\" distB=\"0\" distL=\"0\" distR=\"0\">\
                      <wp:extent cx=\"{cx}\" cy=\"{cy}\"/><wp:effectExtent l=\"0\" t=\"0\" r=\"0\" b=\"0\"/>\
                      <wp:docPr id=\"{id}\" name=\"图片 {id}\"/>\
                      <wp:cNvGraphicFramePr><a:graphicFrameLocks noChangeAspect=\"1\"/></wp:cNvGraphicFramePr>\
@@ -164,19 +189,17 @@ impl DocBuilder {
                      <pic:blipFill><a:blip r:embed=\"{prefix}{id}\"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill>\
                      <pic:spPr><a:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"{cx}\" cy=\"{cy}\"/></a:xfrm>\
                      <a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom></pic:spPr></pic:pic>\
-                     </a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>",
+                     </a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p></w:tc>",
                     esc(name)
                 )
             }
             Cell::Text(t) => format!(
-                "<w:p><w:pPr><w:jc w:val=\"center\"/></w:pPr><w:r><w:rPr><w:rFonts w:eastAsia=\"宋体\"/><w:color w:val=\"808080\"/><w:sz w:val=\"18\"/></w:rPr><w:t xml:space=\"preserve\">{}</w:t></w:r></w:p>",
+                "<w:tc><w:tcPr><w:tcW w:type=\"dxa\" w:w=\"{trunc_tw}\"/></w:tcPr>\
+                 <w:p><w:pPr><w:spacing w:before=\"0\" w:after=\"0\" w:line=\"240\" w:lineRule=\"auto\"/>\
+                 <w:jc w:val=\"center\"/></w:pPr><w:r><w:rPr><w:rFonts w:eastAsia=\"宋体\"/><w:color w:val=\"808080\"/><w:sz w:val=\"18\"/></w:rPr><w:t xml:space=\"preserve\">{}</w:t></w:r></w:p></w:tc>",
                 esc(t)
             ),
-        };
-
-        format!(
-            "<w:tc><w:tcPr><w:tcW w:w=\"{width_twips}\" w:type=\"dxa\"/><w:vAlign w:val=\"center\"/></w:tcPr>{inner}</w:tc>"
-        )
+        }
     }
 
     fn table(&mut self, cells: Vec<Cell>, row: bool, align: &str) {
@@ -185,14 +208,16 @@ impl DocBuilder {
         }
         // 每格宽度按图片实际宽度；纵向排列时整表只有一列，列宽取最宽那张，
         // 否则 tblGrid 的列数会和每行的单元格数对不上（Word 会把多出来的空列画在右边）
-        let cell_widths: Vec<u32> = cells
+        let widths_in: Vec<f64> = cells
             .iter()
             .map(|c| match c {
-                Cell::Image { w_in, .. } => (w_in * TWIPS_PER_INCH).round() as u32,
-                Cell::Text(_) => 2880,
+                Cell::Image { w_in, .. } => *w_in,
+                Cell::Text(_) => 2.0,
             })
-            .map(|w| w.max(600))
             .collect();
+        // gridCol 照 V1.0 截断取整（每列至少 600 twips）
+        let twips_of = |w: f64| ((w * TWIPS_PER_INCH) as i64).max(600) as u32;
+        let cell_widths: Vec<u32> = widths_in.iter().map(|w| twips_of(*w)).collect();
         let col_w = *cell_widths.iter().max().unwrap_or(&2880);
         let grid_widths: Vec<u32> = if row {
             cell_widths.clone()
@@ -236,19 +261,34 @@ impl DocBuilder {
              <w:tblGrid>{grid}</w:tblGrid>"
         );
 
-        if row {
+        let rows_n = if row { 1 } else { cells.len() };
+        for ri in 0..rows_n {
+            let range = if row { 0..cells.len() } else { ri..ri + 1 };
+            // trPr 照 V1.0：行高按图片高度钉死（exact）+ 不许跨页拆行。
+            // 不写行高，Word 会按正文 1.15 倍行距给行内图片上下留白，
+            // 看起来就是图片没贴着表格边框（原 V1.0 程序就是靠 trHeight 紧贴的）
+            let mut h_in: Option<f64> = None;
+            for ci in range.clone() {
+                if let Cell::Image { h_in: ih, .. } = &cells[ci] {
+                    h_in = Some(h_in.map_or(*ih, |m: f64| m.max(*ih)));
+                }
+            }
             tbl.push_str("<w:tr>");
-            for (i, c) in cells.iter().enumerate() {
-                let w = cell_widths[i];
-                tbl.push_str(&self.cell_xml(c, w));
+            if let Some(h) = h_in {
+                let tw = (h * TWIPS_PER_INCH) as i64;
+                tbl.push_str(&format!(
+                    "<w:trPr><w:trHeight w:val=\"{tw}\" w:hRule=\"exact\"/><w:cantSplit/></w:trPr>"
+                ));
+            }
+            for ci in range {
+                let w_in = if row {
+                    widths_in[ci]
+                } else {
+                    col_w as f64 / TWIPS_PER_INCH
+                };
+                tbl.push_str(&self.cell_xml(&cells[ci], w_in));
             }
             tbl.push_str("</w:tr>");
-        } else {
-            for c in cells.iter() {
-                tbl.push_str("<w:tr>");
-                tbl.push_str(&self.cell_xml(c, col_w));
-                tbl.push_str("</w:tr>");
-            }
         }
         tbl.push_str("</w:tbl>");
         self.body.push_str(&tbl);

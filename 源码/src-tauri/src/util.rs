@@ -26,12 +26,24 @@ pub fn bad_segment(s: &str) -> Option<char> {
     if let Some(c) = bad_fs_char(s) {
         return Some(c);
     }
-    for c in s.chars() {
-        if c == '+' || c == '-' {
-            return Some(c);
-        }
+    s.chars().find(|c| *c == '+' || *c == '-')
+}
+
+/// 前端传来的「单个文件名 / 文件夹名」必须是单独一段。
+///
+/// 这些名字会被 `dir.join(name)` 直接拼成路径：带 `..` 或分隔符就能跳出人员目录
+/// （局域网共享页也能走到这些命令），所以进来先卡一道，别指望调用方都干净。
+pub fn check_segment(name: &str, what: &str) -> AppResult<()> {
+    if name.trim().is_empty() {
+        return Err(AppError::BadData(format!("{what}不能为空")));
     }
-    None
+    if name.contains("..") || name.contains('/') || name.contains('\\') || name.contains(':') {
+        return Err(AppError::BadData(format!("{what}不合法（不能带路径）")));
+    }
+    if let Some(c) = bad_fs_char(name) {
+        return Err(AppError::BadData(format!("{what}里不能有「{c}」")));
+    }
+    Ok(())
 }
 
 /// 路径是否指向同一个文件（Windows 不区分大小写：改扩展名大小写时 to.exists() 会是 true）
@@ -129,25 +141,56 @@ pub fn is_image(ext: &str) -> bool {
     IMAGE_EXTS.contains(&ext)
 }
 
-/// 先写临时文件再原子替换（7.1）
+/// 先写临时文件再原子替换（7.1）。
+///
+/// 临时文件带 pid + 序号，避免并发写同一份文件时共用 `.tmp` 互相踩；
+/// Windows 上杀软 / 索引服务偶尔短暂占用目标文件，rename 失败时重试几次再降级。
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    let tmp = path.with_extension("tmp");
-    {
+    let name = path
+        .file_name()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_else(|| "file".into());
+    let n = SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = path.with_file_name(format!(".{name}.{}.{n}.tmp", std::process::id()));
+
+    let written = (|| -> std::io::Result<()> {
         let mut f = std::fs::File::create(&tmp)?;
         f.write_all(bytes)?;
         f.sync_all()?;
+        Ok(())
+    })();
+    if let Err(e) = written {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
     }
-    // Windows 上 rename 到已存在的目标是允许的（ReplaceFile 语义由 std 处理失败时降级）
-    match std::fs::rename(&tmp, path) {
-        Ok(()) => Ok(()),
-        Err(_) => {
-            let _ = std::fs::remove_file(path);
-            std::fs::rename(&tmp, path)
+
+    let mut last_err = None;
+    for attempt in 0..4u64 {
+        match std::fs::rename(&tmp, path) {
+            Ok(()) => return Ok(()),
+            Err(e) => {
+                last_err = Some(e);
+                if attempt < 3 {
+                    std::thread::sleep(std::time::Duration::from_millis(40 * (attempt + 1)));
+                }
+            }
         }
     }
+
+    // 最后一次兜底：目标文件被占用且 rename 不可用时，直接截断重写（失败也清理临时文件）
+    let fallback = (|| -> std::io::Result<()> {
+        let mut f = std::fs::File::create(path)?;
+        f.write_all(bytes)?;
+        f.sync_all()
+    })();
+    let _ = std::fs::remove_file(&tmp);
+    fallback.map_err(|e| last_err.unwrap_or(e))
 }
 
 pub fn mtime_ms(md: &std::fs::Metadata) -> i64 {

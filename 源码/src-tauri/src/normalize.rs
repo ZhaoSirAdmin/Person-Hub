@@ -1,6 +1,8 @@
 use crate::error::{AppError, AppResult};
 use crate::model::{RenamePlanItem, RenameReport};
-use crate::util::{ext_of, join_person, same_file, validate_cert_type, validate_person};
+use crate::util::{
+    check_segment, ext_of, join_person, same_file, validate_cert_type, validate_person,
+};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
@@ -105,6 +107,13 @@ pub fn apply(root: &Path, items: &[RenamePlanItem]) -> AppResult<RenameReport> {
     let mut dir_map: HashMap<String, String> = HashMap::new();
 
     for it in items.iter().filter(|i| i.kind == "dir") {
+        // 这三段都会被拼进路径，前端传什么都要先过一遍
+        if let Err(e) = check_segment(&it.from_rel, "原文件夹名")
+            .and_then(|_| check_segment(&it.to_rel, "目标文件夹名"))
+        {
+            failed.push(format!("{}：{e}", it.from_rel));
+            continue;
+        }
         let from = root.join(&it.from_rel);
         let to = root.join(&it.to_rel);
         if !from.is_dir() {
@@ -125,6 +134,13 @@ pub fn apply(root: &Path, items: &[RenamePlanItem]) -> AppResult<RenameReport> {
     }
 
     for it in items.iter().filter(|i| i.kind == "file") {
+        if let Err(e) = check_segment(&it.dir_rel, "人员文件夹名")
+            .and_then(|_| check_segment(&it.from_rel, "原文件名"))
+            .and_then(|_| check_segment(&it.to_rel, "目标文件名"))
+        {
+            failed.push(format!("{}：{e}", it.from_rel));
+            continue;
+        }
         let d = dir_map
             .get(&it.dir_rel)
             .cloned()

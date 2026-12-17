@@ -53,6 +53,8 @@ export type ImportReport = { created: string[]; skipped: string[]; failed: strin
 export type Settings = {
   schemaVersion: number
   rootDir: string
+  /** 常用名单目录：切过的目录按先后记着（最多 8 个，只在设置里切换用） */
+  rootRecent?: string[]
   maskId: boolean
   /** 配色方案（8.1）：night / ink / graphite / forest / sand / ocean */
   theme: string
@@ -86,6 +88,35 @@ export type Settings = {
   titleKeyName?: string
   /** 生成后证件名标题套的键 */
   titleKeyCert?: string
+  /**
+   * 启动后默认打开哪个界面（设置 › 应用管理 里选）：
+   * 11 个功能模块 id 之一，见 lib/modules.ts
+   */
+  startView?: string
+  /** 接着上次关掉时的界面；开着时 startView 只做兜底 */
+  rememberView?: boolean
+  /** 上次关掉时停在哪个界面，取值同 startView */
+  lastView?: string
+  /** 功能模块在导航里的顺序（模块 id） */
+  appOrder?: string[]
+  /** 被隐藏的模块 id */
+  appHidden?: string[]
+  /** 模块 → 属于第几组（0 起算） */
+  appGroups?: Record<string, number>
+  /** 每组的背景方案 id；长度决定有几个分组 */
+  groupStyles?: string[]
+  /** 人员名单表格的列顺序（列 id，见 lib/listColumns.ts） */
+  listColumns?: string[]
+  /** 人员名单表格里被隐藏的列 id（姓名列锁死，不在里面） */
+  listHidden?: string[]
+  /** 常驻后台：关掉主窗时缩到托盘，而不是退出 */
+  runInBackground?: boolean
+  /** 唤出主界面的全局快捷键（空 = 不启用） */
+  hotkeyMain?: string
+  /** 呼出 / 收起换行替换小窗的全局快捷键（空 = 不启用） */
+  hotkeyNewline?: string
+  /** 开机自动启动 */
+  autoStart?: boolean
   window?: { x: number; y: number; w: number; h: number } | null
 }
 

@@ -7,6 +7,7 @@
 
 use std::collections::HashMap;
 use std::net::{TcpListener, UdpSocket};
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -49,11 +50,50 @@ fn running_slot() -> &'static Mutex<Option<RunningServer>> {
     RUNNING.get_or_init(|| Mutex::new(None))
 }
 
+/// 共享服务的锁一律用这个拿：锁中毒（某次 panic 时正持锁）也继续跑，
+/// 不然一次意外之后每条请求都会直接 panic，整个共享页就废了。
+pub(crate) fn lock_ok<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 pub fn now_secs() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0)
+}
+
+// ---------------------------------------------------------------- 共享文件边界
+
+/// 规范化后再判断包含关系；目标或根目录不存在时一律拒绝。
+/// canonicalize 同时处理 `..` 和 Windows 符号链接，不能只用字符串 starts_with。
+pub(crate) fn path_within_roots(path: &Path, roots: &[PathBuf]) -> bool {
+    let Ok(target) = std::fs::canonicalize(path) else {
+        return false;
+    };
+    roots.iter().any(|root| {
+        std::fs::canonicalize(root)
+            .map(|r| target == r || target.starts_with(&r))
+            .unwrap_or(false)
+    })
+}
+
+/// 网页端可读文件的范围：程序数据、主机名单、主机指定的导出目录。
+pub(crate) fn shared_file_allowed(app: &AppHandle, path: &Path) -> bool {
+    let Ok(settings) = crate::settings::load(app) else {
+        return false;
+    };
+    let mut roots: Vec<PathBuf> = Vec::new();
+    if let Ok(p) = crate::paths::data_root(app) {
+        roots.push(p);
+    }
+    if !settings.root_dir.trim().is_empty() {
+        roots.push(PathBuf::from(settings.root_dir.trim()));
+    }
+    if !settings.export_dir.trim().is_empty() {
+        roots.push(PathBuf::from(settings.export_dir.trim()));
+    }
+    path_within_roots(path, &roots)
 }
 
 // ---------------------------------------------------------------- 令牌 / 口令
@@ -79,8 +119,10 @@ pub(crate) fn password_matches(given: &str, expected: &str) -> bool {
 
 // ---------------------------------------------------------------- 服务启停
 
+/// 共享服务现在开着没有（界面状态查询用；目前状态由 share_get_status 直接给，先留着）
+#[allow(dead_code)]
 pub fn is_running() -> bool {
-    running_slot().lock().unwrap().is_some()
+    lock_ok(running_slot()).is_some()
 }
 
 /// 拿本机的局域网 IP：只让系统选一次出口网卡，不真的发包
@@ -168,7 +210,7 @@ pub fn start(
         })
         .map_err(|e| format!("启动共享线程失败：{e}"))?;
 
-    *running_slot().lock().unwrap() = Some(RunningServer {
+    *lock_ok(running_slot()) = Some(RunningServer {
         state,
         shutdown: Some(tx),
         handle: Some(handle),
@@ -178,7 +220,7 @@ pub fn start(
 }
 
 pub fn stop() {
-    let server = { running_slot().lock().unwrap().take() };
+    let server = { lock_ok(running_slot()).take() };
     if let Some(mut server) = server {
         if let Some(tx) = server.shutdown.take() {
             let _ = tx.send(());
@@ -197,7 +239,7 @@ pub fn stop() {
 }
 
 pub fn status(app: &AppHandle) -> ShareStatus {
-    let guard = running_slot().lock().unwrap();
+    let guard = lock_ok(running_slot());
     if let Some(server) = guard.as_ref() {
         ShareStatus {
             running: true,
@@ -239,6 +281,52 @@ pub fn auto_start(app: &AppHandle) {
         s.share_allow_anonymous,
     ) {
         crate::log::line(app, "ERROR", &format!("启动局域网共享失败：{e}"));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tmp(name: &str) -> PathBuf {
+        let p = std::env::temp_dir().join(format!("zj-share-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&p);
+        std::fs::create_dir_all(&p).unwrap();
+        p
+    }
+
+    /// 白名单边界：目录内的文件放行，`..` 跳出去的、目录外的一律拒绝。
+    #[test]
+    fn path_within_roots_blocks_escape() {
+        let base = tmp("roots");
+        let allowed = base.join("名单");
+        let outside = base.join("私密");
+        std::fs::create_dir_all(&allowed).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        let inside_file = allowed.join("a.png");
+        let outside_file = outside.join("b.png");
+        std::fs::write(&inside_file, b"x").unwrap();
+        std::fs::write(&outside_file, b"x").unwrap();
+
+        let roots = vec![allowed.clone()];
+        assert!(path_within_roots(&inside_file, &roots));
+        assert!(path_within_roots(&allowed, &roots));
+        assert!(!path_within_roots(&outside_file, &roots));
+        // 用 .. 绕出去也要拦住（canonicalize 之后才知道它其实在别处）
+        let sneaky = allowed.join("..").join("私密").join("b.png");
+        assert!(!path_within_roots(&sneaky, &roots));
+        // 不存在的路径一律拒绝
+        assert!(!path_within_roots(&allowed.join("不存在.png"), &roots));
+    }
+
+    /// 口令比较：长度不同直接拒，内容不同也拒；空口令永远不匹配。
+    #[test]
+    fn password_match_is_strict() {
+        assert!(password_matches("abc123", "abc123"));
+        assert!(!password_matches("abc124", "abc123"));
+        assert!(!password_matches("abc12", "abc123"));
+        assert!(!password_matches("", ""));
+        assert!(!password_matches("abc", ""));
     }
 }
 

@@ -5,7 +5,8 @@
 //! 2. 按序号分配（原「照片分类」）：源文件按名称自然排序，依次分给名单里的人，每人 N 张
 //!
 //! 两个模式都是「先出清单、再执行」：计划里就能看到 文件 → 谁 → 新名字，
-//! 冲突（目标已有同名文件）在计划阶段标红，执行阶段只会跳过或加序号，绝不覆盖。
+//! 冲突（目标已有同名文件）在计划阶段标红；执行阶段按用户选的策略处理 ——
+//! 默认跳过，也可以选「覆盖」（旧文件先进回收站，不是直接删）或「改名另存」。
 
 use crate::error::{AppError, AppResult};
 use crate::scan;
@@ -161,7 +162,7 @@ fn list_images(dir: &Path, format: &str, picked: &[String]) -> AppResult<Vec<Pat
         .collect();
 
     let fmt = format.trim();
-    if fmt.is_empty() || !fmt.contains("{n}") {
+    if fmt.is_empty() {
         let mut out = all;
         out.sort_by(|a, b| {
             natural_cmp(
@@ -171,6 +172,8 @@ fn list_images(dir: &Path, format: &str, picked: &[String]) -> AppResult<Vec<Pat
         });
         return Ok(out);
     }
+    // 填了格式但没写 {n}：报错让用户补上（以前这里跟「没填」一起提前 return 了，
+    // 这段提示永远走不到，用户以为格式生效了其实收的是全部图片）
     if !fmt.contains("{n}") {
         return Err(AppError::BadData(
             "命名格式里要有 {n}，比如「图片 {n}」".into(),
@@ -216,7 +219,7 @@ fn find_id(s: &str) -> Option<String> {
     None
 }
 
-/// 「张三+110101********4258」→（张三, 110101********4258）。
+/// 「张三+110101199003074258」→（张三, 110101199003074258）。
 /// 只认 18 位且校验位通过的号 —— `find_id` 退路里的 15 位纯数字太松，
 /// 拿它当文件夹名会造出一堆垃圾。
 fn parse_named_pair(base: &str) -> Option<(String, String)> {
@@ -376,7 +379,7 @@ pub fn plan_reverse(
 
 // ---------------------------------------------------------------- 按序号分配
 
-/// 「张三+110101********4258」→（文件夹名, 姓名）。
+/// 「张三+110101199003074258」→（文件夹名, 姓名）。
 /// 姓名和号码分开校验：两段都不许带 \ / : * ? " < > |，也不许再带 + 和 -。
 fn parse_manual(line: &str) -> Option<(String, String)> {
     let s = line.trim();
@@ -398,6 +401,8 @@ fn parse_manual(line: &str) -> Option<(String, String)> {
 /// 按序号分配（原「照片分类」）：
 /// - `people` 非空 = 用户手输了「姓名+身份证号」清单，就按这串顺序发（名单目录里没有的人会在执行时建文件夹）
 /// - `people` 为空 = 用名单目录里的人（`dirs` 为选中的人，空表示全部）
+// 参数是照着前端那个表单一一对应的，拆成结构体只会让调用处更难对
+#[allow(clippy::too_many_arguments)]
 pub fn plan_sequence(
     root: &Path,
     dest: &Path,
@@ -575,9 +580,21 @@ pub fn apply(root: &Path, items: &[IntakeItem], opts: &ApplyOpts) -> AppResult<I
         if it.person_dir.is_empty() || it.target_name.is_empty() {
             continue;
         }
+        // 这两段会被直接拼进路径，而且 intake_apply 在局域网共享白名单里：
+        // 网页端要是传个 "..\..\Windows" 就能往任意目录写文件，先卡住
+        if let Err(e) = crate::util::check_segment(&it.person_dir, "人员文件夹名")
+            .and_then(|_| crate::util::check_segment(&it.target_name, "目标文件名"))
+        {
+            failed.push(format!("{}：{e}", it.file_name));
+            continue;
+        }
         let src = Path::new(&it.src);
         if !src.is_file() {
             failed.push(format!("{}：源文件不见了", it.file_name));
+            continue;
+        }
+        if !crate::util::is_image(&crate::util::ext_of(src)) {
+            failed.push(format!("{}：不是图片文件", it.file_name));
             continue;
         }
         let dest_dir = root.join(&it.person_dir);
@@ -596,9 +613,12 @@ pub fn apply(root: &Path, items: &[IntakeItem], opts: &ApplyOpts) -> AppResult<I
         if dest.exists() {
             match strategy {
                 "overwrite" => {
-                    // Windows 上 rename 撞到已有文件会失败，先删掉再写
-                    if let Err(e) = std::fs::remove_file(&dest) {
-                        failed.push(format!("{}：旧文件删不掉（{e}）", it.target_name));
+                    // 旧文件进回收站而不是直接删：万一后面复制失败，用户还能捞回来
+                    if let Err(e) = trash::delete(&dest) {
+                        failed.push(format!(
+                            "{}：旧文件删不掉（{e}）",
+                            it.target_name
+                        ));
                         continue;
                     }
                 }
