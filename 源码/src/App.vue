@@ -393,8 +393,8 @@ const filtered = computed(() => {
   else if (sortKey.value === 'certs') arr.sort((a, b) => b.certs.length - a.certs.length)
   else arr.sort((a, b) => b.updated - a.updated)
 
-  // 搜了多个「或」词（赵卓 | 任克 / 赵卓 任克）：结果按你输入的顺序分段排，
-  // 先 赵卓 那一组、再 任克 那一组；同一组里保持上面选的排序（sort 是稳定的）
+  // 搜了多个「或」词（张三 | 李四 / 张三 李四）：结果按你输入的顺序分段排，
+  // 先 张三 那一组、再 李四 那一组；同一组里保持上面选的排序（sort 是稳定的）
   if (!plan.re && plan.groups.some((g) => g.length > 1)) {
     const tests = plan.groups.map((g) => g.map((t) => termToTest(t)))
     const rank = new Map<string, number[]>()
